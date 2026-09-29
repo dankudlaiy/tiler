@@ -69,6 +69,93 @@ public sealed class Workspace(IntRect bounds, int gap)
     }
 
     /// <summary>
+    /// Adds a window where it was in a saved layout: beside the windows that were next to it then,
+    /// on the same side and with the same share. False when none of them is here, or the window
+    /// wouldn't fit there; <see cref="Add"/> is the fallback.
+    /// </summary>
+    /// <param name="saved">The saved layout the window is part of.</param>
+    /// <param name="place">The window's own leaf in <paramref name="saved"/>.</param>
+    /// <param name="resolve">The window that a saved leaf turned out to be, if any.</param>
+    public bool AddLike(nint window, SavedNode saved, SavedWindow place, Func<SavedWindow, nint?> resolve)
+    {
+        if (Contains(window))
+            return true;
+        if (root == null)
+        {
+            root = new WindowNode(window);
+            return true;
+        }
+
+        var path = PathTo(saved, place);
+        if (path == null)
+            return false;
+        // Up from the window's own leaf: the first split whose other half has windows that are here now.
+        for (int i = path.Count - 1; i >= 0; i--)
+        {
+            var split = path[i];
+            SavedNode child = i + 1 < path.Count ? path[i + 1] : place;
+            bool first = split.First == child;
+            var nearby = (first ? split.Second : split.First).Windows()
+                .Select(resolve).OfType<nint>().Select(Find).OfType<WindowNode>().ToList();
+            if (nearby.Count == 0)
+                continue;
+
+            var trial = Clone();
+            trial.InsertBeside(trial.CommonAncestor(nearby.Select(n => trial.Find(n.Window)!)), new WindowNode(window), split.Kind, first, split.Ratio);
+            if (!trial.Fits())
+                return false;
+            InsertBeside(CommonAncestor(nearby), new WindowNode(window), split.Kind, first, split.Ratio);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>This layout, with each window's key from <paramref name="describe"/>; null when it's empty.</summary>
+    public SavedNode? Save(Func<nint, (string App, string Title)> describe) => root == null ? null : Save(root, describe);
+
+    SavedNode Save(LayoutNode node, Func<nint, (string App, string Title)> describe)
+    {
+        if (node is SplitNode split)
+            return new SavedSplit(split.Kind, split.Ratio, Save(split.First, describe), Save(split.Second, describe));
+        var window = ((WindowNode)node).Window;
+        var (app, title) = describe(window);
+        FreeSize? size = FreeSizes != null && FreeSizes.TryGetValue(window, out var s) ? s : null;
+        return new SavedWindow(app, title, size);
+    }
+
+    /// <summary>The splits from the root of <paramref name="node"/> down to <paramref name="leaf"/>; null when it isn't there.</summary>
+    static List<SavedSplit>? PathTo(SavedNode node, SavedWindow leaf)
+    {
+        if (node == leaf)
+            return [];
+        if (node is not SavedSplit split)
+            return null;
+        var path = PathTo(split.First, leaf) ?? PathTo(split.Second, leaf);
+        path?.Insert(0, split);
+        return path;
+    }
+
+    /// <summary>The smallest subtree holding all the given leaves.</summary>
+    LayoutNode CommonAncestor(IEnumerable<WindowNode> leaves)
+    {
+        LayoutNode? common = null;
+        foreach (var leaf in leaves)
+        {
+            if (common == null)
+            {
+                common = leaf;
+                continue;
+            }
+            var above = new HashSet<LayoutNode>();
+            for (LayoutNode? n = leaf; n != null; n = n.Parent)
+                above.Add(n);
+            while (!above.Contains(common))
+                common = common.Parent!;
+        }
+        return common!;
+    }
+
+    /// <summary>
     /// Moves a tiled window to where it was dropped: over the centre of another tile the two swap,
     /// near its edge the window moves to that side of it. Dropping on its own tile changes nothing.
     /// </summary>
@@ -247,10 +334,16 @@ public sealed class Workspace(IntRect bounds, int gap)
     void InsertBeside(WindowNode target, WindowNode leaf, DropZone zone)
     {
         var (kind, leafFirst) = DropZones.Describe(zone);
+        InsertBeside(target, leaf, kind, leafFirst, DefaultRatio);
+    }
+
+    /// <param name="ratio">Share of the first half of the new split.</param>
+    void InsertBeside(LayoutNode target, WindowNode leaf, SplitKind kind, bool leafFirst, double ratio)
+    {
         var parent = target.Parent;
         var split = leafFirst
-            ? new SplitNode(kind, DefaultRatio, leaf, target)
-            : new SplitNode(kind, DefaultRatio, target, leaf);
+            ? new SplitNode(kind, ratio, leaf, target)
+            : new SplitNode(kind, ratio, target, leaf);
 
         if (parent == null)
         {

@@ -63,6 +63,29 @@ internal static class WindowOps
         return sb.ToString();
     }
 
+    /// <summary>
+    /// What a window is, in terms that outlive its handle: the program and the window class, plus the title,
+    /// which tells apart windows of the same app while it still matches.
+    /// </summary>
+    public static (string App, string Title) Key(nint hwnd) => ($"{ExePath(ProcessId(hwnd)) ?? "?"}|{ClassName(hwnd)}", Title(hwnd));
+
+    static string? ExePath(uint processId)
+    {
+        nint process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+        if (process == 0)
+            return null;
+        try
+        {
+            var sb = new StringBuilder(1024);
+            int size = sb.Capacity;
+            return QueryFullProcessImageNameW(process, 0, sb, ref size) ? sb.ToString() : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
     public static string Describe(nint hwnd) => $"0x{hwnd:X} [{ClassName(hwnd)}] \"{Title(hwnd)}\"";
 
     /// <summary>

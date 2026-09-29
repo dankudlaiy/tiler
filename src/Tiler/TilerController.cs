@@ -30,6 +30,11 @@ internal sealed class TilerController : IDisposable
     // Shared by all monitors, so a window keeps its size when it moves to another one or comes back from minimized.
     readonly Dictionary<nint, FreeSize> freeSizes = [];
     readonly HashSet<Monitor> dirty = [];
+    readonly DispatcherTimer saveTimer;
+    readonly bool sandbox = WindowOps.TitleFilter != null;
+    // Where windows that turn up go: the layout from before a restart, a pause or a display change.
+    LayoutMemory? memory;
+    bool sessionEnding;
     bool arrangeScheduled;
     bool paused;
     DragSession? drag;
@@ -41,6 +46,13 @@ internal sealed class TilerController : IDisposable
         animator.SizeRefused += OnSizeRefused;
         dragTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
         dragTimer.Tick += (_, _) => UpdateDrag();
+        // Saving waits for a quiet moment, so a burst of changes is written once.
+        saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
+        saveTimer.Tick += (_, _) =>
+        {
+            saveTimer.Stop();
+            SaveLayout();
+        };
 
         winEventProc = OnWinEvent;
         Hook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND);
@@ -49,8 +61,9 @@ internal sealed class TilerController : IDisposable
         Hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE);
         Hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.SessionEnding += OnSessionEnding;
 
-        Retile();
+        Retile(LayoutMemory.Load(sandbox));
     }
 
     public bool Paused
@@ -70,14 +83,19 @@ internal sealed class TilerController : IDisposable
             }
             else
             {
-                Retile();
+                // Back into the layout from before the pause, rather than wherever the windows were moved meanwhile.
+                Retile(Snapshot());
             }
         }
     }
 
     /// <summary>Forgets the layout and tiles all windows again, each near where it is now.</summary>
-    public void Retile()
+    public void Retile() => Retile(null);
+
+    /// <summary>Tiles all windows again: into the remembered layout where they have a place in it, else each near where it is now.</summary>
+    void Retile(LayoutMemory? remembered)
     {
+        memory = remembered;
         monitors.Clear();
         dirty.Clear();
         minSizes.Clear();
@@ -90,9 +108,15 @@ internal sealed class TilerController : IDisposable
         }, 0);
         // Bottom of the z-order first, so the windows in front are placed last and keep their spot best.
         windows.Reverse();
-        foreach (var hwnd in windows)
+        var restored = new HashSet<nint>();
+        foreach (var claim in memory?.ClaimAll(windows, WindowOps.Key) ?? [])
+        {
+            if (PlaceRemembered(claim))
+                restored.Add(claim.Window);
+        }
+        foreach (var hwnd in windows.Where(w => !restored.Contains(w)))
             Tile(hwnd, null);
-        Log.Info($"Tiled {windows.Count} windows on {monitors.Count} monitor(s)");
+        Log.Info($"Tiled {windows.Count} windows on {monitors.Count} monitor(s), {restored.Count} into the remembered layout");
     }
 
     public void SetGap(int gap)
@@ -126,7 +150,11 @@ internal sealed class TilerController : IDisposable
 
     public void Dispose()
     {
+        if (saveTimer.IsEnabled)
+            SaveLayout();
+        saveTimer.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.SessionEnding -= OnSessionEnding;
         foreach (var hook in hooks)
             UnhookWinEvent(hook);
         hooks.Clear();
@@ -188,8 +216,18 @@ internal sealed class TilerController : IDisposable
         {
             Log.Info("Display settings changed");
             if (!paused)
-                Retile();
+                Retile(Snapshot());
         });
+
+    /// <summary>
+    /// Windows close their apps on the way out, and each closed window would shrink the layout that gets
+    /// saved. The layout from before is the one to come back to.
+    /// </summary>
+    void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        sessionEnding = true;
+        overlay.Dispatcher.BeginInvoke(saveTimer.Stop);
+    }
 
     /// <summary>
     /// A window changed state on its own: joins the layout when it became an ordinary window
@@ -345,11 +383,41 @@ internal sealed class TilerController : IDisposable
 
     void Tile(nint hwnd, IntPoint? point)
     {
+        if (point == null && memory?.Claim(hwnd, WindowOps.Key(hwnd)) is { } claim && PlaceRemembered(claim))
+            return;
         var at = point ?? (WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.CursorPos());
         var monitor = MonitorAt(at);
         KeepOwnSize(hwnd);
         monitor.Layout.Add(hwnd, at);
         MarkDirty(monitor);
+    }
+
+    /// <summary>Puts a window back into its remembered place, with the size it had there. False when its old neighbours aren't here.</summary>
+    bool PlaceRemembered(Claim claim)
+    {
+        var monitor = MonitorAt(WindowOps.Center(claim.Monitor.WorkArea));
+        if (!monitor.Layout.AddLike(claim.Window, claim.Monitor.Root, claim.Place, memory!.Resolve))
+            return false;
+        if (settings.FreeSize && claim.Place.Size is { } size)
+            freeSizes[claim.Window] = size;
+        MarkDirty(monitor);
+        Log.Info($"Restored {WindowOps.Describe(claim.Window)}");
+        return true;
+    }
+
+    /// <summary>The current layout of every monitor, to come back to.</summary>
+    LayoutMemory Snapshot() => new(monitors.Values
+        .Select(m => m.Layout.Save(WindowOps.Key) is { } root ? new SavedMonitor(m.WorkArea, root) : null)
+        .OfType<SavedMonitor>()
+        .ToList());
+
+    void SaveLayout()
+    {
+        var snapshot = Snapshot();
+        // With nothing tiled (everything minimized, say) the saved layout is still the better guess.
+        if (sessionEnding || snapshot.Monitors.Count == 0)
+            return;
+        snapshot.Save(sandbox);
     }
 
     /// <summary>
@@ -453,6 +521,8 @@ internal sealed class TilerController : IDisposable
         }
         dirty.Clear();
         animator.Animate(targets);
+        saveTimer.Stop();
+        saveTimer.Start();
     }
 
     sealed class Monitor(IntRect workArea, Workspace layout)

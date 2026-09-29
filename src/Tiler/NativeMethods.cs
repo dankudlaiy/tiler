@@ -58,6 +58,8 @@ internal static class NativeMethods
     public const int SM_CYMAXTRACK = 60;
     public const int MDT_EFFECTIVE_DPI = 0;
 
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
@@ -172,6 +174,17 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    public static extern nint OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryFullProcessImageNameW(nint process, int flags, StringBuilder path, ref int size);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(nint handle);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassNameW(nint hwnd, StringBuilder className, int maxCount);
