@@ -15,15 +15,21 @@ internal sealed class TrayIcon : IDisposable
     static readonly (string Text, ModifierKey Key)[] FloatKeys = [("Ctrl", ModifierKey.Ctrl), ("Shift", ModifierKey.Shift), ("Alt", ModifierKey.Alt)];
 
     readonly NotifyIcon notifyIcon;
+    readonly ContextMenuStrip menu;
+    readonly Action exit;
+    ToolStripMenuItem? updateItem;
     readonly Icon icon;
     readonly nint iconHandle;
 
-    public TrayIcon(Settings settings, TilerController controller, SnapGuard? snap, bool elevated, Action exit)
+    public TrayIcon(Settings settings, TilerController controller, SnapGuard? snap, Updater? updater, bool elevated, Action exit)
     {
         icon = CreateIcon(out iconHandle);
+        this.exit = exit;
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add(new ToolStripMenuItem(elevated ? "Tiler" : "Tiler — без прав администратора") { Enabled = false });
+        this.menu = menu;
+        string version = Updater.Current.ToString(3);
+        menu.Items.Add(new ToolStripMenuItem(elevated ? $"Tiler {version}" : $"Tiler {version} — без прав администратора") { Enabled = false });
         menu.Items.Add(new ToolStripSeparator());
 
         var pause = new ToolStripMenuItem("Пауза") { CheckOnClick = true };
@@ -83,6 +89,17 @@ internal sealed class TrayIcon : IDisposable
                 autostart.Checked = !autostart.Checked;
         };
         menu.Items.Add(autostart);
+        if (updater != null && Updater.CanUpdate)
+        {
+            var updates = new ToolStripMenuItem("Проверять обновления") { CheckOnClick = true, Checked = settings.CheckUpdates };
+            updates.Click += (_, _) =>
+            {
+                settings.CheckUpdates = updates.Checked;
+                settings.Save();
+            };
+            menu.Items.Add(updates);
+            updater.Found += OfferUpdate;
+        }
         menu.Items.Add("Открыть папку с настройками и логом", null, (_, _) =>
             Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Settings.Folder}\"") { UseShellExecute = true }));
         menu.Items.Add("Выход", null, (_, _) => exit());
@@ -94,6 +111,33 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
+    }
+
+    /// <summary>A newer release is out: an item at the top of the menu installs it, and a balloon says so once.</summary>
+    void OfferUpdate(Update update)
+    {
+        if (updateItem != null)
+        {
+            if ((Version?)updateItem.Tag >= update.Version)
+                return;
+            menu.Items.Remove(updateItem);
+        }
+        updateItem = new ToolStripMenuItem($"Обновить до {update.Version.ToString(3)}") { Tag = update.Version, Font = new Font(menu.Font, FontStyle.Bold) };
+        var item = updateItem;
+        item.Click += async (_, _) =>
+        {
+            item.Enabled = false;
+            item.Text = "Скачиваю обновление…";
+            if (await Updater.Install(update))
+            {
+                exit();
+                return;
+            }
+            item.Text = "Не удалось обновить — подробности в логе";
+            item.Enabled = true;
+        };
+        menu.Items.Insert(1, item);
+        notifyIcon.ShowBalloonTip(5000, "Tiler", $"Доступна версия {update.Version.ToString(3)}. Обновить можно из меню в трее.", ToolTipIcon.Info);
     }
 
     /// <summary>

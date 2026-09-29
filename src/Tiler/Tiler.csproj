@@ -10,6 +10,8 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Tiler</RootNamespace>
     <AssemblyName>Tiler</AssemblyName>
+    <!-- Compared with the tag of the latest GitHub release by the updater: tag vX.Y.Z for version X.Y.Z. -->
+    <Version>0.1.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- DPI awareness has to come from the manifest: this is a WPF app, WinForms only hosts the tray icon. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>

@@ -31,6 +31,9 @@ internal sealed class Settings
     /// <summary>Windows can be resized smaller than their tiles, leaving the rest of the tile empty.</summary>
     public bool FreeSize { get; set; }
 
+    /// <summary>Look for a newer release on GitHub once a day.</summary>
+    public bool CheckUpdates { get; set; } = true;
+
     /// <summary>Keep Windows Snap off while Tiler runs.</summary>
     public bool DisableSnap { get; set; } = true;
 

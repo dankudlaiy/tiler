@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -14,10 +15,16 @@ internal static class Program
     ///   --no-elevate           run without asking for administrator rights (windows of elevated apps are then out of reach).
     ///   --only-title PREFIX    development sandbox: tile only windows whose title starts with PREFIX;
     ///                          may run next to a normal instance.
+    ///   --after PID            started by an update: wait for the old version to exit first.
     /// </summary>
     [STAThread]
     static int Main(string[] args)
     {
+        int afterAt = Array.IndexOf(args, "--after");
+        if (afterAt >= 0 && afterAt + 1 < args.Length && int.TryParse(args[afterAt + 1], out int oldPid))
+            WaitForExit(oldPid);
+        Updater.CleanUp();
+
         int filterAt = Array.IndexOf(args, "--only-title");
         if (filterAt >= 0 && filterAt + 1 < args.Length)
             WindowOps.TitleFilter = args[filterAt + 1];
@@ -60,14 +67,29 @@ internal static class Program
         };
 
         var settings = Settings.Load();
-        // The sandbox runs next to a normal instance and leaves system settings to it.
+        // The sandbox runs next to a normal instance and leaves system settings and updates to it.
         using var snap = sandbox ? null : new SnapGuard(settings);
         using var controller = new TilerController(settings);
-        using var tray = new TrayIcon(settings, controller, snap, elevated, app.Shutdown);
+        using var updater = sandbox ? null : new Updater(settings);
+        using var tray = new TrayIcon(settings, controller, snap, updater, elevated, app.Shutdown);
+        updater?.Start();
         app.Run();
 
         Log.Info("Stopped");
         return 0;
+    }
+
+    static void WaitForExit(int pid)
+    {
+        try
+        {
+            using var old = Process.GetProcessById(pid);
+            old.WaitForExit(TimeSpan.FromSeconds(15));
+        }
+        catch (ArgumentException)
+        {
+            // Already gone.
+        }
     }
 
     static bool IsAlreadyRunning()
