@@ -27,8 +27,14 @@ internal static class Program
             return 0;
 
         bool elevated = Elevation.IsElevated();
-        if (!elevated && !args.Contains("--no-elevate") && Elevation.TryRelaunchElevated(args))
-            return 0;
+        if (!elevated && !args.Contains("--no-elevate"))
+        {
+            // The autostart task starts Tiler elevated without a UAC prompt, but it passes no arguments.
+            if (args.Length == 0 && Autostart.TryRunElevated())
+                return 0;
+            if (Elevation.TryRelaunchElevated(args))
+                return 0;
+        }
 
         Mutex? mutex = null;
         if (!sandbox)

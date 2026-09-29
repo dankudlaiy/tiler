@@ -56,6 +56,18 @@ internal sealed class TrayIcon : IDisposable
         }));
 
         menu.Items.Add(new ToolStripSeparator());
+        var autostart = new ToolStripMenuItem(elevated ? "Запускать при входе в Windows" : "Запускать при входе в Windows (нужны права администратора)")
+        {
+            CheckOnClick = true,
+            Checked = Autostart.IsRegisteredHere(),
+            Enabled = elevated,
+        };
+        autostart.Click += (_, _) =>
+        {
+            if (!(autostart.Checked ? Autostart.Enable() : Autostart.Disable()))
+                autostart.Checked = !autostart.Checked;
+        };
+        menu.Items.Add(autostart);
         menu.Items.Add("Открыть папку с настройками и логом", null, (_, _) =>
             Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Settings.Folder}\"") { UseShellExecute = true }));
         menu.Items.Add("Выход", null, (_, _) => exit());
