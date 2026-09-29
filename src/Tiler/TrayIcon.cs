@@ -28,6 +28,8 @@ internal sealed class TrayIcon : IDisposable
 
         var pause = new ToolStripMenuItem("Пауза") { CheckOnClick = true };
         pause.Click += (_, _) => controller.Paused = pause.Checked;
+        // The pause hotkey changes it too.
+        menu.Opening += (_, _) => pause.Checked = controller.Paused;
         menu.Items.Add(pause);
         menu.Items.Add("Разложить все окна заново", null, (_, _) => controller.Retile());
         menu.Items.Add(new ToolStripSeparator());
@@ -50,6 +52,7 @@ internal sealed class TrayIcon : IDisposable
             settings.Save();
         }));
         menu.Items.Add(IgnoredApps(controller, settings));
+        menu.Items.Add("Горячие клавиши…", null, (_, _) => controller.EditHotkeys());
         if (snap != null)
         {
             var snapItem = new ToolStripMenuItem("Выключать Snap Windows") { CheckOnClick = true, Checked = snap.Enabled };

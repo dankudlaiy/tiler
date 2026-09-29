@@ -40,6 +40,9 @@ internal sealed class Settings
     /// <summary>Programs whose windows are never tiled, by exe file name.</summary>
     public List<string> IgnoredApps { get; set; } = [];
 
+    /// <summary>Key for each action, as "Win+Alt+Left"; empty for none.</summary>
+    public Dictionary<HotkeyAction, string> Hotkeys { get; set; } = new(Hotkey.Defaults);
+
     /// <summary>Held while dropping a window, takes it out of the layout.</summary>
     public ModifierKey FloatModifier { get; set; } = ModifierKey.Ctrl;
 

@@ -228,6 +228,54 @@ public sealed class Workspace(IntRect bounds, int gap)
         return candidates[0];
     }
 
+    /// <summary>Swaps two windows of this layout: each takes the other's tile.</summary>
+    public bool Swap(nint a, nint b)
+    {
+        if (a == b || Find(a) is not { } first || Find(b) is not { } second)
+            return false;
+        (first.Window, second.Window) = (second.Window, first.Window);
+        return true;
+    }
+
+    /// <summary>Puts another window into this window's tile.</summary>
+    public bool Replace(nint window, nint replacement)
+    {
+        if (Contains(replacement) || Find(window) is not { } leaf)
+            return false;
+        leaf.Window = replacement;
+        return true;
+    }
+
+    /// <summary>
+    /// Gives every window in a row or column the same share: three side by side get a third each,
+    /// even though they are two nested splits.
+    /// </summary>
+    public void Equalize()
+    {
+        if (root != null)
+            Equalize(root, Bounds);
+    }
+
+    void Equalize(LayoutNode node, IntRect area)
+    {
+        if (node is not SplitNode split)
+            return;
+        int first = Parts(split.First, split.Kind), second = Parts(split.Second, split.Kind);
+        int total = split.Kind == SplitKind.Columns ? area.Width : area.Height;
+        // Equal parts once all the gaps between them are taken out; the first half keeps its inner gaps.
+        double part = (total - (first + second - 1) * Gap) / (double)(first + second);
+        double firstSize = first * part + (first - 1) * Gap;
+        if (total > Gap)
+            split.Ratio = Math.Clamp(firstSize / (total - Gap), MinRatio, 1 - MinRatio);
+        var (a, b) = LayoutMath.SplitArea(area, split.Kind, split.Ratio, Gap);
+        Equalize(split.First, a);
+        Equalize(split.Second, b);
+    }
+
+    /// <summary>How many equal parts the node takes along <paramref name="kind"/>: splits of the same kind add up.</summary>
+    static int Parts(LayoutNode node, SplitKind kind) =>
+        node is SplitNode split && split.Kind == kind ? Parts(split.First, kind) + Parts(split.Second, kind) : 1;
+
     public bool Remove(nint window)
     {
         if (Find(window) is not { } leaf)

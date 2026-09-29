@@ -22,6 +22,7 @@ internal sealed class TilerController : IDisposable
 
     readonly Settings settings;
     readonly Animator animator = new();
+    readonly HotkeyManager hotkeys = new();
     readonly OverlayWindow overlay = new();
     readonly DispatcherTimer dragTimer;
     readonly WinEventDelegate winEventProc; // kept in a field so the GC doesn't collect the native callback
@@ -40,6 +41,7 @@ internal sealed class TilerController : IDisposable
     bool arrangeScheduled;
     bool paused;
     DragSession? drag;
+    HotkeysWindow? hotkeysWindow;
 
     public TilerController(Settings settings)
     {
@@ -65,6 +67,12 @@ internal sealed class TilerController : IDisposable
         Hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
+
+        // Actions added in a newer version get their default key.
+        foreach (var (action, key) in Hotkey.Defaults)
+            settings.Hotkeys.TryAdd(action, key);
+        hotkeys.Pressed += OnHotkey;
+        ApplyHotkeys();
 
         Retile(LayoutMemory.Load(sandbox));
     }
@@ -208,6 +216,132 @@ internal sealed class TilerController : IDisposable
         }, 0);
     }
 
+    /// <summary>Opens the window for rebinding the hotkeys; they're registered anew when it closes.</summary>
+    public void EditHotkeys()
+    {
+        if (hotkeysWindow != null)
+        {
+            hotkeysWindow.Activate();
+            return;
+        }
+        hotkeysWindow = new HotkeysWindow(settings, hotkeys);
+        hotkeysWindow.Closed += (_, _) =>
+        {
+            hotkeysWindow = null;
+            ApplyHotkeys();
+        };
+        hotkeysWindow.Show();
+        hotkeysWindow.Activate();
+    }
+
+    void ApplyHotkeys()
+    {
+        var taken = hotkeys.Register(settings.Hotkeys);
+        if (taken.Count > 0)
+            Log.Info($"Hotkeys taken by other programs: {string.Join(", ", taken)}");
+    }
+
+    void OnHotkey(HotkeyAction action)
+    {
+        try
+        {
+            if (action == HotkeyAction.Pause)
+            {
+                Paused = !Paused;
+                return;
+            }
+            if (paused)
+                return;
+            switch (action)
+            {
+                case HotkeyAction.FocusLeft: Focus(Direction.Left); break;
+                case HotkeyAction.FocusRight: Focus(Direction.Right); break;
+                case HotkeyAction.FocusUp: Focus(Direction.Up); break;
+                case HotkeyAction.FocusDown: Focus(Direction.Down); break;
+                case HotkeyAction.SwapLeft: Swap(Direction.Left); break;
+                case HotkeyAction.SwapRight: Swap(Direction.Right); break;
+                case HotkeyAction.SwapUp: Swap(Direction.Up); break;
+                case HotkeyAction.SwapDown: Swap(Direction.Down); break;
+                case HotkeyAction.ToggleFloating: ToggleFloating(); break;
+                case HotkeyAction.Equalize: Equalize(); break;
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Error($"Hotkey {action}", e);
+        }
+    }
+
+    static nint ForegroundWindow() => GetForegroundWindow() is var hwnd and not 0 ? GetAncestor(hwnd, GA_ROOT) : 0;
+
+    /// <summary>Where every tiled window is, on all monitors: moving past a screen edge goes on to the next one.</summary>
+    Dictionary<nint, IntRect> AllWindows() =>
+        monitors.Values.SelectMany(m => m.Layout.Arrange()).ToDictionary(w => w.Key, w => w.Value);
+
+    /// <summary>Activates the window next to the active one; from a window that isn't tiled, the one next to it on screen.</summary>
+    void Focus(Direction direction)
+    {
+        var windows = AllWindows();
+        var active = ForegroundWindow();
+        IntRect? from = windows.TryGetValue(active, out var tile) ? tile : WindowOps.VisualRect(active);
+        if (active == 0 || from is not { } rect)
+        {
+            var cursor = WindowOps.CursorPos();
+            rect = IntRect.FromSize(cursor.X, cursor.Y, 1, 1);
+        }
+        if (Navigation.Neighbor(windows, rect, direction, active) is { } target)
+            SetForegroundWindow(target);
+    }
+
+    /// <summary>The active window and its neighbour trade places, across monitors too.</summary>
+    void Swap(Direction direction)
+    {
+        var active = ForegroundWindow();
+        var windows = AllWindows();
+        if (!windows.TryGetValue(active, out var rect) || Navigation.Neighbor(windows, rect, direction, active) is not { } target)
+            return;
+        var (from, to) = (Owner(active)!, Owner(target)!);
+        if (from == to)
+        {
+            from.Layout.Swap(active, target);
+        }
+        else
+        {
+            from.Layout.Replace(active, target);
+            to.Layout.Replace(target, active);
+        }
+        MarkDirty(from);
+        MarkDirty(to);
+    }
+
+    /// <summary>Takes the active window out of the layout, or puts a floating one back.</summary>
+    void ToggleFloating()
+    {
+        var active = ForegroundWindow();
+        if (active == 0)
+            return;
+        if (Owner(active) != null)
+        {
+            floating.Add(active);
+            Untile(active);
+            Log.Info($"Floating {WindowOps.Describe(active)}");
+        }
+        else
+        {
+            floating.Remove(active);
+            if (WindowOps.IsTileable(active))
+                Tile(active, null);
+        }
+    }
+
+    /// <summary>Gives the tiles on the active window's monitor equal shares.</summary>
+    void Equalize()
+    {
+        var monitor = Owner(ForegroundWindow()) ?? MonitorAt(WindowOps.CursorPos());
+        monitor.Layout.Equalize();
+        MarkDirty(monitor);
+    }
+
     public void SetAnimation(int durationMs)
     {
         settings.AnimationMs = durationMs;
@@ -221,6 +355,7 @@ internal sealed class TilerController : IDisposable
         saveTimer.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
+        hotkeys.Dispose();
         foreach (var hook in hooks)
             UnhookWinEvent(hook);
         hooks.Clear();
