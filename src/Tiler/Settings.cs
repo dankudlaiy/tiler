@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -29,6 +30,9 @@ internal sealed class Settings
 
     /// <summary>Windows can be resized smaller than their tiles, leaving the rest of the tile empty.</summary>
     public bool FreeSize { get; set; }
+
+    /// <summary>Programs whose windows are never tiled, by exe file name.</summary>
+    public List<string> IgnoredApps { get; set; } = [];
 
     /// <summary>Held while dropping a window, takes it out of the layout.</summary>
     public ModifierKey FloatModifier { get; set; } = ModifierKey.Ctrl;

@@ -49,6 +49,7 @@ internal sealed class TrayIcon : IDisposable
             controller.SetAnimation(a.Ms);
             settings.Save();
         }));
+        menu.Items.Add(IgnoredApps(controller, settings));
         menu.Items.Add(Choice("Сделать окно плавающим: бросить с", FloatKeys, k => k.Text, k => settings.FloatModifier == k.Key, k =>
         {
             settings.FloatModifier = k.Key;
@@ -79,6 +80,34 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
+    }
+
+    /// <summary>
+    /// Programs with windows open and the ignored ones; a checked program is left out of the layout.
+    /// Rebuilt each time it opens, since the open programs change.
+    /// </summary>
+    static ToolStripMenuItem IgnoredApps(TilerController controller, Settings settings)
+    {
+        var parent = new ToolStripMenuItem("Не раскладывать");
+        // A submenu without items shows no arrow and never opens.
+        parent.DropDownItems.Add(new ToolStripMenuItem("...") { Enabled = false });
+        parent.DropDownOpening += (_, _) =>
+        {
+            parent.DropDownItems.Clear();
+            foreach (var (exe, name, ignored) in controller.Apps())
+            {
+                var item = new ToolStripMenuItem(name) { Checked = ignored, ToolTipText = exe };
+                item.Click += (_, _) =>
+                {
+                    controller.SetIgnored(exe, !ignored);
+                    settings.Save();
+                };
+                parent.DropDownItems.Add(item);
+            }
+            if (parent.DropDownItems.Count == 0)
+                parent.DropDownItems.Add(new ToolStripMenuItem("Нет открытых окон") { Enabled = false });
+        };
+        return parent;
     }
 
     /// <summary>A submenu of mutually exclusive options; the current one is checked each time it opens.</summary>

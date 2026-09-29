@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -42,6 +44,7 @@ internal sealed class TilerController : IDisposable
     public TilerController(Settings settings)
     {
         this.settings = settings;
+        WindowOps.IgnoredApps.UnionWith(settings.IgnoredApps);
         animator.DurationMs = settings.AnimationMs;
         animator.SizeRefused += OnSizeRefused;
         dragTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
@@ -142,6 +145,69 @@ internal sealed class TilerController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Programs with windows open now, whether they are tiled or not, and the ignored ones:
+    /// exe file name, a name to show, and whether it's ignored.
+    /// </summary>
+    public List<(string Exe, string Name, bool Ignored)> Apps()
+    {
+        var apps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        EnumWindows((hwnd, _) =>
+        {
+            if (WindowOps.IsTileable(hwnd, allowMaximized: true, ignoredApps: false) && WindowOps.ExePath(hwnd) is { } path)
+                apps.TryAdd(Path.GetFileName(path), AppName(path));
+            return true;
+        }, 0);
+        foreach (var exe in settings.IgnoredApps)
+            apps.TryAdd(exe, Path.GetFileNameWithoutExtension(exe));
+        return apps
+            .Select(app => (app.Key, app.Value, WindowOps.IgnoredApps.Contains(app.Key)))
+            .OrderBy(app => app.Value, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>The program's own name for itself, falling back to the file name.</summary>
+    static string AppName(string exePath)
+    {
+        try
+        {
+            if (FileVersionInfo.GetVersionInfo(exePath).FileDescription is { Length: > 0 } description)
+                return description;
+        }
+        catch (Exception)
+        {
+        }
+        return Path.GetFileNameWithoutExtension(exePath);
+    }
+
+    /// <summary>Takes the program's windows out of the layout for good, or lets them back in.</summary>
+    public void SetIgnored(string exe, bool ignored)
+    {
+        settings.IgnoredApps.RemoveAll(e => string.Equals(e, exe, StringComparison.OrdinalIgnoreCase));
+        if (ignored)
+        {
+            settings.IgnoredApps.Add(exe);
+            WindowOps.IgnoredApps.Add(exe);
+        }
+        else
+        {
+            WindowOps.IgnoredApps.Remove(exe);
+        }
+        Log.Info($"{(ignored ? "Ignoring" : "Tiling")} {exe}");
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (string.Equals(WindowOps.ExeName(hwnd), exe, StringComparison.OrdinalIgnoreCase))
+            {
+                if (ignored)
+                    Untile(hwnd);
+                else if (Owner(hwnd) == null && !floating.Contains(hwnd) && WindowOps.IsTileable(hwnd))
+                    Tile(hwnd, null);
+            }
+            return true;
+        }, 0);
+    }
+
     public void SetAnimation(int durationMs)
     {
         settings.AnimationMs = durationMs;
@@ -191,6 +257,7 @@ internal sealed class TilerController : IDisposable
                     minSizes.Remove(hwnd);
                     freeSizes.Remove(hwnd);
                     Untile(hwnd);
+                    WindowOps.Forget(hwnd);
                     break;
                 case EVENT_SYSTEM_MINIMIZESTART:
                 case EVENT_OBJECT_HIDE:

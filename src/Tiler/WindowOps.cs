@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Tiler.Core;
@@ -28,6 +29,12 @@ internal static class WindowOps
 
     /// <summary>Development aid: when set, only windows whose title starts with it are tiled.</summary>
     public static string? TitleFilter { get; set; }
+
+    /// <summary>Programs whose windows are never tiled, by exe file name.</summary>
+    public static HashSet<string> IgnoredApps { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Asked on every move of every window, so looked up once per window.
+    static readonly Dictionary<nint, string?> exePaths = [];
 
     /// <summary>The frame the user sees, without the invisible resize borders of Windows 10/11.</summary>
     public static IntRect? VisualRect(nint hwnd)
@@ -67,7 +74,22 @@ internal static class WindowOps
     /// What a window is, in terms that outlive its handle: the program and the window class, plus the title,
     /// which tells apart windows of the same app while it still matches.
     /// </summary>
-    public static (string App, string Title) Key(nint hwnd) => ($"{ExePath(ProcessId(hwnd)) ?? "?"}|{ClassName(hwnd)}", Title(hwnd));
+    public static (string App, string Title) Key(nint hwnd) => ($"{ExePath(hwnd) ?? "?"}|{ClassName(hwnd)}", Title(hwnd));
+
+    public static string? ExePath(nint hwnd)
+    {
+        if (!exePaths.TryGetValue(hwnd, out var path))
+        {
+            path = ExePath(ProcessId(hwnd));
+            exePaths[hwnd] = path;
+        }
+        return path;
+    }
+
+    public static string? ExeName(nint hwnd) => ExePath(hwnd) is { } path ? Path.GetFileName(path) : null;
+
+    /// <summary>The window is gone; its handle may be reused by another program.</summary>
+    public static void Forget(nint hwnd) => exePaths.Remove(hwnd);
 
     static string? ExePath(uint processId)
     {
@@ -93,7 +115,8 @@ internal static class WindowOps
     /// dialogs, tool windows, always-on-top windows, popups or shell surfaces.
     /// </summary>
     /// <param name="allowMaximized">Accept a maximized window: dragging it restores it.</param>
-    public static bool IsTileable(nint hwnd, bool allowMaximized = false)
+    /// <param name="ignoredApps">Leave out the windows of <see cref="IgnoredApps"/>.</param>
+    public static bool IsTileable(nint hwnd, bool allowMaximized = false, bool ignoredApps = true)
     {
         if (hwnd == 0 || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd))
             return false;
@@ -115,6 +138,8 @@ internal static class WindowOps
         if (IsCloaked(hwnd) || IgnoredClasses.Contains(ClassName(hwnd)))
             return false;
         if (TitleFilter != null && !Title(hwnd).StartsWith(TitleFilter, StringComparison.Ordinal))
+            return false;
+        if (ignoredApps && IgnoredApps.Count > 0 && ExeName(hwnd) is { } exe && IgnoredApps.Contains(exe))
             return false;
 
         return VisualRect(hwnd) is { IsEmpty: false } rect && !CoversMonitor(hwnd, rect);
