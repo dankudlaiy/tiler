@@ -49,8 +49,16 @@ internal sealed class Settings
     public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tiler");
     static string FilePath => Path.Combine(Folder, "settings.json");
 
+    /// <summary>Held while dropping a window onto another tile, stacks it there as a tab.</summary>
+    public ModifierKey StackModifier { get; set; } = ModifierKey.Shift;
+
     [JsonIgnore]
-    public int FloatVirtualKey => FloatModifier switch
+    public int FloatVirtualKey => VirtualKey(FloatModifier);
+
+    [JsonIgnore]
+    public int StackVirtualKey => VirtualKey(StackModifier);
+
+    static int VirtualKey(ModifierKey key) => key switch
     {
         ModifierKey.Shift => VK_SHIFT,
         ModifierKey.Alt => VK_MENU,

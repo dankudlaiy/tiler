@@ -17,12 +17,16 @@ namespace Tiler;
 /// </summary>
 internal sealed class TilerController : IDisposable
 {
+    /// <summary>Height of the tab bar over a stacked tile, before scaling to the monitor's DPI.</summary>
+    const int TabBarDips = 30;
+
     /// <summary>A press on the title bar that moves the mouse less than this is a click, not a drag.</summary>
     const int DragThreshold = 8;
 
     readonly Settings settings;
     readonly Animator animator = new();
     readonly HotkeyManager hotkeys = new();
+    readonly List<TabBarWindow> tabBars = [];
     readonly OverlayWindow overlay = new();
     readonly DispatcherTimer dragTimer;
     readonly WinEventDelegate winEventProc; // kept in a field so the GC doesn't collect the native callback
@@ -39,6 +43,7 @@ internal sealed class TilerController : IDisposable
     LayoutMemory? memory;
     bool sessionEnding;
     bool arrangeScheduled;
+    bool tabsScheduled;
     bool paused;
     DragSession? drag;
     HotkeysWindow? hotkeysWindow;
@@ -60,10 +65,11 @@ internal sealed class TilerController : IDisposable
         };
 
         winEventProc = OnWinEvent;
+        Hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         Hook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND);
         Hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND);
         Hook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE);
-        Hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE);
+        Hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE);
         Hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
@@ -91,6 +97,8 @@ internal sealed class TilerController : IDisposable
                 drag = null;
                 dragTimer.Stop();
                 overlay.HidePreview();
+                foreach (var bar in tabBars)
+                    bar.HideBar();
             }
             else
             {
@@ -128,6 +136,7 @@ internal sealed class TilerController : IDisposable
         foreach (var hwnd in windows.Where(w => !restored.Contains(w)))
             Tile(hwnd, null);
         Log.Info($"Tiled {windows.Count} windows on {monitors.Count} monitor(s), {restored.Count} into the remembered layout");
+        ScheduleTabs();
     }
 
     public void SetGap(int gap)
@@ -262,6 +271,8 @@ internal sealed class TilerController : IDisposable
                 case HotkeyAction.SwapRight: Swap(Direction.Right); break;
                 case HotkeyAction.SwapUp: Swap(Direction.Up); break;
                 case HotkeyAction.SwapDown: Swap(Direction.Down); break;
+                case HotkeyAction.NextTab: CycleTabs(1); break;
+                case HotkeyAction.PreviousTab: CycleTabs(-1); break;
                 case HotkeyAction.ToggleFloating: ToggleFloating(); break;
                 case HotkeyAction.Equalize: Equalize(); break;
             }
@@ -274,9 +285,65 @@ internal sealed class TilerController : IDisposable
 
     static nint ForegroundWindow() => GetForegroundWindow() is var hwnd and not 0 ? GetAncestor(hwnd, GA_ROOT) : 0;
 
-    /// <summary>Where every tiled window is, on all monitors: moving past a screen edge goes on to the next one.</summary>
+    /// <summary>
+    /// Where every window one can see is, on all monitors: moving past a screen edge goes on to the next one,
+    /// and the tabs behind the front one of a stack don't count.
+    /// </summary>
     Dictionary<nint, IntRect> AllWindows() =>
-        monitors.Values.SelectMany(m => m.Layout.Arrange()).ToDictionary(w => w.Key, w => w.Value);
+        monitors.Values.SelectMany(m => m.Layout.Arrange(frontOnly: true)).ToDictionary(w => w.Key, w => w.Value);
+
+    /// <summary>Brings the next or previous tab of the active window's stack to the front.</summary>
+    void CycleTabs(int step)
+    {
+        var active = ForegroundWindow();
+        if (Owner(active)?.Layout.Cycle(active, step) is { } next)
+        {
+            SetForegroundWindow(next);
+            UpdateTabs();
+        }
+    }
+
+    /// <summary>A tab was clicked.</summary>
+    void ActivateTab(nint window)
+    {
+        Owner(window)?.Layout.Activate(window);
+        SetForegroundWindow(window);
+        UpdateTabs();
+    }
+
+    /// <summary>Titles change often, a browser's on every page: redraw the tabs once things settle.</summary>
+    void ScheduleTabs()
+    {
+        if (tabsScheduled)
+            return;
+        tabsScheduled = true;
+        overlay.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            tabsScheduled = false;
+            UpdateTabs();
+        });
+    }
+
+    /// <summary>One tab bar per stack, and the tab in front on top of the others.</summary>
+    void UpdateTabs()
+    {
+        if (paused)
+            return;
+        var stacks = monitors.Values.SelectMany(m => m.Layout.Stacks()).ToList();
+        while (tabBars.Count < stacks.Count)
+            tabBars.Add(new TabBarWindow(ActivateTab));
+        for (int i = 0; i < tabBars.Count; i++)
+        {
+            if (i >= stacks.Count)
+            {
+                tabBars[i].HideBar();
+                continue;
+            }
+            foreach (var behind in stacks[i].Windows.Where(w => w != stacks[i].Active))
+                SetWindowPos(behind, stacks[i].Active, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            tabBars[i].Show(stacks[i]);
+        }
+    }
 
     /// <summary>Activates the window next to the active one; from a window that isn't tiled, the one next to it on screen.</summary>
     void Focus(Direction direction)
@@ -356,6 +423,8 @@ internal sealed class TilerController : IDisposable
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
         hotkeys.Dispose();
+        foreach (var bar in tabBars)
+            bar.Close();
         foreach (var hook in hooks)
             UnhookWinEvent(hook);
         hooks.Clear();
@@ -381,6 +450,15 @@ internal sealed class TilerController : IDisposable
         {
             switch (type)
             {
+                case EVENT_SYSTEM_FOREGROUND:
+                    // A tab brought forward some other way, from the taskbar or Alt+Tab, say.
+                    if (Owner(hwnd) is { } owner && owner.Layout.Activate(hwnd))
+                        ScheduleTabs();
+                    break;
+                case EVENT_OBJECT_NAMECHANGE:
+                    if (monitors.Values.Any(m => m.Layout.Stacks().Any(s => s.Windows.Contains(hwnd))))
+                        ScheduleTabs();
+                    break;
                 case EVENT_SYSTEM_MOVESIZESTART:
                     BeginDrag(hwnd);
                     break;
@@ -504,6 +582,7 @@ internal sealed class TilerController : IDisposable
         if (WindowOps.IsKeyDown(VK_ESCAPE))
             d.Cancelled = true;
         d.Floating = WindowOps.IsKeyDown(settings.FloatVirtualKey);
+        d.Stacking = !d.Floating && WindowOps.IsKeyDown(settings.StackVirtualKey);
 
         if (d.Cancelled || d.Floating)
         {
@@ -513,8 +592,8 @@ internal sealed class TilerController : IDisposable
 
         var monitor = MonitorAt(cursor);
         var preview = monitor.Layout.Clone();
-        Drop(preview, d.Window, cursor);
-        overlay.ShowPreview(monitor.WorkArea, preview.Arrange(), d.Window);
+        Drop(preview, d.Window, cursor, d.Stacking);
+        overlay.ShowPreview(monitor.WorkArea, preview.Arrange(frontOnly: true), d.Window);
     }
 
     void EndDrag(nint hwnd)
@@ -570,14 +649,17 @@ internal sealed class TilerController : IDisposable
             owner.Layout.Remove(hwnd);
             MarkDirty(owner);
         }
-        Drop(target.Layout, hwnd, d.LastCursor);
+        Drop(target.Layout, hwnd, d.LastCursor, d.Stacking);
         MarkDirty(target);
         Log.Info($"Dropped {WindowOps.Describe(hwnd)} at {d.LastCursor.X},{d.LastCursor.Y}");
     }
 
-    static void Drop(Workspace layout, nint hwnd, IntPoint point)
+    /// <param name="stack">Into the tile under the point, as a tab.</param>
+    static void Drop(Workspace layout, nint hwnd, IntPoint point, bool stack)
     {
-        if (layout.Contains(hwnd))
+        if (stack)
+            layout.StackAt(hwnd, point);
+        else if (layout.Contains(hwnd))
             layout.MoveTo(hwnd, point);
         else
             layout.Add(hwnd, point, keepTarget: true);
@@ -653,6 +735,7 @@ internal sealed class TilerController : IDisposable
             {
                 MinSize = MinSizeOf,
                 FreeSizes = settings.FreeSize ? freeSizes : null,
+                TabBarHeight = (int)Math.Round(TabBarDips * WindowOps.Scale(handle)),
             });
             monitors[handle] = monitor;
         }
@@ -723,6 +806,7 @@ internal sealed class TilerController : IDisposable
         }
         dirty.Clear();
         animator.Animate(targets);
+        UpdateTabs();
         saveTimer.Stop();
         saveTimer.Start();
     }
@@ -744,5 +828,6 @@ internal sealed class TilerController : IDisposable
         public IntPoint LastCursor { get; set; } = startCursor;
         public bool Cancelled { get; set; }
         public bool Floating { get; set; }
+        public bool Stacking { get; set; }
     }
 }

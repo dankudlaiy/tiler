@@ -6,12 +6,14 @@ namespace Tiler.Core;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(SavedWindow), "window")]
 [JsonDerivedType(typeof(SavedSplit), "split")]
+[JsonDerivedType(typeof(SavedTabs), "tabs")]
 public abstract class SavedNode
 {
     public IEnumerable<SavedWindow> Windows() => this switch
     {
         SavedWindow window => [window],
         SavedSplit split => split.First.Windows().Concat(split.Second.Windows()),
+        SavedTabs tabs => tabs.Tabs,
         _ => [],
     };
 }
@@ -32,4 +34,12 @@ public sealed class SavedSplit(SplitKind kind, double ratio, SavedNode first, Sa
     public double Ratio { get; } = ratio;
     public SavedNode First { get; } = first;
     public SavedNode Second { get; } = second;
+}
+
+/// <summary>Windows stacked in one tile, in tab order.</summary>
+/// <param name="Active">Index of the tab that was in front.</param>
+public sealed class SavedTabs(List<SavedWindow> tabs, int active) : SavedNode
+{
+    public List<SavedWindow> Tabs { get; } = tabs;
+    public int Active { get; } = active;
 }

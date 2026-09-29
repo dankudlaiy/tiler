@@ -238,7 +238,7 @@ internal sealed class OverlayWindow : Window
     }
 
     /// <summary>The Windows accent color; the registry stores it as 0xAABBGGRR.</summary>
-    static Color ReadAccentColor()
+    public static Color ReadAccentColor()
     {
         if (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null) is int abgr)
             return Color.FromRgb((byte)abgr, (byte)(abgr >> 8), (byte)(abgr >> 16));

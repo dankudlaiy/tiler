@@ -6,6 +6,7 @@ namespace Tiler;
 
 internal static class NativeMethods
 {
+    public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
@@ -14,6 +15,7 @@ internal static class NativeMethods
     public const uint EVENT_OBJECT_SHOW = 0x8002;
     public const uint EVENT_OBJECT_HIDE = 0x8003;
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
     public const uint EVENT_OBJECT_CLOAKED = 0x8017;
     public const uint EVENT_OBJECT_UNCLOAKED = 0x8018;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -49,6 +51,9 @@ internal static class NativeMethods
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int WM_WINDOWPOSCHANGING = 0x0046;
     public const int WM_GETMINMAXINFO = 0x0024;
+    public const int WM_GETICON = 0x007F;
+    public const nint ICON_SMALL2 = 2;
+    public const int GCLP_HICONSM = -34;
     public const int MA_NOACTIVATE = 3;
     public const uint SMTO_BLOCK = 0x0001;
     public const uint SMTO_ABORTIFHUNG = 0x0002;
@@ -215,6 +220,12 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern nint SendMessageTimeoutW(nint hwnd, int msg, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
+
+    [DllImport("user32.dll")]
+    public static extern nint GetClassLongPtrW(nint hwnd, int index);
 
     /// <summary>WM_GETMINMAXINFO is a system message, so Windows marshals the struct into the target process and back.</summary>
     [DllImport("user32.dll")]

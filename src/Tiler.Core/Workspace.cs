@@ -1,8 +1,11 @@
 namespace Tiler.Core;
 
+/// <summary>The tab bar over a stacked tile.</summary>
+public sealed record Tabs(IntRect Bar, IReadOnlyList<nint> Windows, nint Active);
+
 /// <summary>
 /// The tiling of one monitor: a binary tree of splits filling <see cref="Bounds"/>.
-/// Every window gets a tile; where a window goes depends on the point it was dropped at.
+/// Every window gets a tile, or shares one with others as a tab; where a window goes depends on the point it was dropped at.
 /// </summary>
 public sealed class Workspace(IntRect bounds, int gap)
 {
@@ -26,12 +29,15 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// </summary>
     public Dictionary<nint, FreeSize>? FreeSizes { get; set; }
 
-    public IEnumerable<nint> Windows => Leaves().Select(leaf => leaf.Window);
+    /// <summary>Room taken from the top of a stacked tile for its tab bar.</summary>
+    public int TabBarHeight { get; set; }
+
+    public IEnumerable<nint> Windows => Leaves().SelectMany(leaf => leaf.Windows);
     public int Count => Leaves().Count();
 
     public bool Contains(nint window) => Find(window) != null;
 
-    public Workspace Clone() => new(Bounds, Gap) { root = root?.Clone(), MinSize = MinSize, FreeSizes = FreeSizes };
+    public Workspace Clone() => new(Bounds, Gap) { root = root?.Clone(), MinSize = MinSize, FreeSizes = FreeSizes, TabBarHeight = TabBarHeight };
 
     /// <summary>
     /// Adds a window. With a point, the tile nearest to it is split on the side the point is on;
@@ -56,12 +62,12 @@ public sealed class Workspace(IntRect bounds, int gap)
         if (point is { } p)
         {
             var target = Nearest(tiles, p);
-            AddWithRotation(candidates, target.Window, EdgeToward(tiles[target], p));
+            AddWithRotation(candidates, target.Active, EdgeToward(tiles[target], p));
         }
         if (point == null || !keepTarget)
         {
             foreach (var (tile, rect) in tiles.OrderByDescending(t => (long)t.Value.Width * t.Value.Height))
-                AddWithRotation(candidates, tile.Window, rect.Width >= rect.Height ? DropZone.Right : DropZone.Bottom);
+                AddWithRotation(candidates, tile.Active, rect.Width >= rect.Height ? DropZone.Right : DropZone.Bottom);
         }
 
         var (targetWindow, zone) = FirstThatFits(candidates, (ws, t, z) => ws.InsertBeside(ws.Find(t)!, new WindowNode(window), z));
@@ -74,7 +80,7 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// wouldn't fit there; <see cref="Add"/> is the fallback.
     /// </summary>
     /// <param name="saved">The saved layout the window is part of.</param>
-    /// <param name="place">The window's own leaf in <paramref name="saved"/>.</param>
+    /// <param name="place">The window's own entry in <paramref name="saved"/>.</param>
     /// <param name="resolve">The window that a saved leaf turned out to be, if any.</param>
     public bool AddLike(nint window, SavedNode saved, SavedWindow place, Func<SavedWindow, nint?> resolve)
     {
@@ -86,14 +92,25 @@ public sealed class Workspace(IntRect bounds, int gap)
             return true;
         }
 
-        var path = PathTo(saved, place);
-        if (path == null)
+        if (PathTo(saved, place) is not var (path, holder))
             return false;
+
+        // A tab goes back into its stack when any of the other tabs is here.
+        if (holder is SavedTabs tabs)
+        {
+            var stack = tabs.Tabs.Where(t => t != place).Select(resolve).OfType<nint>().Select(Find).OfType<WindowNode>().FirstOrDefault();
+            if (stack != null)
+            {
+                stack.Stack(window, activate: tabs.Tabs.IndexOf(place) == tabs.Active);
+                return true;
+            }
+        }
+
         // Up from the window's own leaf: the first split whose other half has windows that are here now.
         for (int i = path.Count - 1; i >= 0; i--)
         {
             var split = path[i];
-            SavedNode child = i + 1 < path.Count ? path[i + 1] : place;
+            SavedNode child = i + 1 < path.Count ? path[i + 1] : holder;
             bool first = split.First == child;
             var nearby = (first ? split.Second : split.First).Windows()
                 .Select(resolve).OfType<nint>().Select(Find).OfType<WindowNode>().ToList();
@@ -101,7 +118,7 @@ public sealed class Workspace(IntRect bounds, int gap)
                 continue;
 
             var trial = Clone();
-            trial.InsertBeside(trial.CommonAncestor(nearby.Select(n => trial.Find(n.Window)!)), new WindowNode(window), split.Kind, first, split.Ratio);
+            trial.InsertBeside(trial.CommonAncestor(nearby.Select(n => trial.Find(n.Active)!)), new WindowNode(window), split.Kind, first, split.Ratio);
             if (!trial.Fits())
                 return false;
             InsertBeside(CommonAncestor(nearby), new WindowNode(window), split.Kind, first, split.Ratio);
@@ -117,22 +134,32 @@ public sealed class Workspace(IntRect bounds, int gap)
     {
         if (node is SplitNode split)
             return new SavedSplit(split.Kind, split.Ratio, Save(split.First, describe), Save(split.Second, describe));
-        var window = ((WindowNode)node).Window;
+        var leaf = (WindowNode)node;
+        if (leaf.IsStack)
+            return new SavedTabs(leaf.Windows.Select(w => SaveWindow(w, describe)).ToList(), leaf.Windows.ToList().IndexOf(leaf.Active));
+        return SaveWindow(leaf.Active, describe);
+    }
+
+    SavedWindow SaveWindow(nint window, Func<nint, (string App, string Title)> describe)
+    {
         var (app, title) = describe(window);
         FreeSize? size = FreeSizes != null && FreeSizes.TryGetValue(window, out var s) ? s : null;
         return new SavedWindow(app, title, size);
     }
 
-    /// <summary>The splits from the root of <paramref name="node"/> down to <paramref name="leaf"/>; null when it isn't there.</summary>
-    static List<SavedSplit>? PathTo(SavedNode node, SavedWindow leaf)
+    /// <summary>
+    /// The splits from the root of <paramref name="node"/> down to <paramref name="leaf"/>, and the node that holds it
+    /// there: the leaf itself, or the stack it's a tab of. Null when it isn't there.
+    /// </summary>
+    static (List<SavedSplit> Path, SavedNode Holder)? PathTo(SavedNode node, SavedWindow leaf)
     {
-        if (node == leaf)
-            return [];
+        if (node == leaf || node is SavedTabs tabs && tabs.Tabs.Contains(leaf))
+            return ([], node);
         if (node is not SavedSplit split)
             return null;
-        var path = PathTo(split.First, leaf) ?? PathTo(split.Second, leaf);
-        path?.Insert(0, split);
-        return path;
+        var found = PathTo(split.First, leaf) ?? PathTo(split.Second, leaf);
+        found?.Path.Insert(0, split);
+        return found;
     }
 
     /// <summary>The smallest subtree holding all the given leaves.</summary>
@@ -157,7 +184,8 @@ public sealed class Workspace(IntRect bounds, int gap)
 
     /// <summary>
     /// Moves a tiled window to where it was dropped: over the centre of another tile the two swap,
-    /// near its edge the window moves to that side of it. Dropping on its own tile changes nothing.
+    /// near its edge the window moves to that side of it. Dropping on its own tile changes nothing,
+    /// unless it's a tab: near an edge of its stack it leaves the stack for that side.
     /// </summary>
     public bool MoveTo(nint window, IntPoint point)
     {
@@ -167,28 +195,78 @@ public sealed class Workspace(IntRect bounds, int gap)
 
         var tiles = ArrangeLeaves();
         var target = Nearest(tiles, point);
-        if (target == leaf)
-            return false;
-
         var zone = DropZones.Hit(tiles[target], Clamp(point, tiles[target]));
-        if (zone == DropZone.Center)
-        {
-            (leaf.Window, target.Window) = (target.Window, leaf.Window);
-            return true;
-        }
+        if (target == leaf && (!leaf.IsStack || zone == DropZone.Center))
+            return false;
+        if (target != leaf && zone == DropZone.Center)
+            return Swap(window, target.Active);
 
         var candidates = new List<(nint Target, DropZone Zone)>();
-        AddWithRotation(candidates, target.Window, zone);
-        (_, zone) = FirstThatFits(candidates, (ws, t, z) =>
-        {
-            var moved = ws.Find(window)!;
-            ws.RemoveLeaf(moved);
-            ws.InsertBeside(ws.Find(t)!, moved, z);
-        });
+        AddWithRotation(candidates, target == leaf ? leaf.Windows.First(w => w != window) : target.Active, zone);
+        (var targetWindow, zone) = FirstThatFits(candidates, (ws, t, z) => ws.InsertBeside(ws.Find(t)!, ws.Detach(window), z));
 
-        RemoveLeaf(leaf);
-        InsertBeside(target, leaf, zone);
+        var moved = Detach(window);
+        InsertBeside(Find(targetWindow)!, moved, zone);
         return true;
+    }
+
+    /// <summary>
+    /// Puts a window into the tile nearest to the point as a tab in front, taking it out of wherever it was.
+    /// False when it's already there.
+    /// </summary>
+    public bool StackAt(nint window, IntPoint point)
+    {
+        if (root == null)
+        {
+            root = new WindowNode(window);
+            return true;
+        }
+        var target = Nearest(ArrangeLeaves(), point);
+        if (target.Contains(window))
+            return false;
+        if (Contains(window))
+            Detach(window);
+        target.Stack(window);
+        return true;
+    }
+
+    /// <summary>The bars of the stacked tiles.</summary>
+    public List<Tabs> Stacks() => ArrangeLeaves()
+        .Where(tile => tile.Key.IsStack)
+        .Select(tile => new Tabs(tile.Value with { Bottom = tile.Value.Top + TabBarHeight }, tile.Key.Windows, tile.Key.Active))
+        .ToList();
+
+    /// <summary>Brings a tab to the front of its stack. False when it was already there or isn't a tab.</summary>
+    public bool Activate(nint window)
+    {
+        if (Find(window) is not { IsStack: true } leaf || leaf.Active == window)
+            return false;
+        leaf.Active = window;
+        return true;
+    }
+
+    /// <summary>The tab <paramref name="step"/> places on from the window, wrapping around, now in front; null outside a stack.</summary>
+    public nint? Cycle(nint window, int step)
+    {
+        if (Find(window) is not { IsStack: true } leaf)
+            return null;
+        int count = leaf.Windows.Count;
+        int i = leaf.Windows.ToList().IndexOf(window);
+        leaf.Active = leaf.Windows[((i + step) % count + count) % count];
+        return leaf.Active;
+    }
+
+    /// <summary>Takes the window out of the tree as a leaf of its own: out of its stack, or its whole tile.</summary>
+    WindowNode Detach(nint window)
+    {
+        var leaf = Find(window)!;
+        if (!leaf.IsStack)
+        {
+            RemoveLeaf(leaf);
+            return leaf;
+        }
+        leaf.Unstack(window);
+        return new WindowNode(window);
     }
 
     /// <summary>True when every window gets at least its minimum size.</summary>
@@ -228,12 +306,13 @@ public sealed class Workspace(IntRect bounds, int gap)
         return candidates[0];
     }
 
-    /// <summary>Swaps two windows of this layout: each takes the other's tile.</summary>
+    /// <summary>Swaps two windows of this layout: each takes the other's tile, or place in its stack.</summary>
     public bool Swap(nint a, nint b)
     {
-        if (a == b || Find(a) is not { } first || Find(b) is not { } second)
+        if (a == b || Find(a) is not { } first || Find(b) is not { } second || first == second)
             return false;
-        (first.Window, second.Window) = (second.Window, first.Window);
+        first.Replace(a, b);
+        second.Replace(b, a);
         return true;
     }
 
@@ -242,7 +321,7 @@ public sealed class Workspace(IntRect bounds, int gap)
     {
         if (Contains(replacement) || Find(window) is not { } leaf)
             return false;
-        leaf.Window = replacement;
+        leaf.Replace(window, replacement);
         return true;
     }
 
@@ -278,9 +357,9 @@ public sealed class Workspace(IntRect bounds, int gap)
 
     public bool Remove(nint window)
     {
-        if (Find(window) is not { } leaf)
+        if (Find(window) is null)
             return false;
-        RemoveLeaf(leaf);
+        Detach(window);
         return true;
     }
 
@@ -298,6 +377,9 @@ public sealed class Workspace(IntRect bounds, int gap)
 
         var rects = ArrangeNodes();
         var tile = rects[leaf];
+        // Tabs fill their tile below the bar; the bar moves with the window's top edge.
+        if (leaf.IsStack)
+            return MoveSplits(leaf, rects, newRect with { Top = newRect.Top - TabBarHeight });
         if (FreeSizes == null)
             return MoveSplits(leaf, rects, newRect);
 
@@ -358,9 +440,24 @@ public sealed class Workspace(IntRect bounds, int gap)
         return changed;
     }
 
-    /// <summary>Visual rectangle of every window.</summary>
-    public Dictionary<nint, IntRect> Arrange() =>
-        ArrangeLeaves().ToDictionary(tile => tile.Key.Window, tile => Place(tile.Key.Window, tile.Value));
+    /// <summary>Visual rectangle of every window; the tabs of a stack share it below the bar.</summary>
+    /// <param name="frontOnly">Only the tab in front of each stack: the windows one can see.</param>
+    public Dictionary<nint, IntRect> Arrange(bool frontOnly = false)
+    {
+        var result = new Dictionary<nint, IntRect>();
+        foreach (var (leaf, tile) in ArrangeLeaves())
+        {
+            if (!leaf.IsStack)
+            {
+                result[leaf.Active] = Place(leaf.Active, tile);
+                continue;
+            }
+            var content = tile with { Top = Math.Min(tile.Bottom, tile.Top + TabBarHeight) };
+            foreach (var window in frontOnly ? [leaf.Active] : leaf.Windows)
+                result[window] = content;
+        }
+        return result;
+    }
 
     /// <summary>The window's rectangle in its tile: all of it, or the size the user gave it.</summary>
     IntRect Place(nint window, IntRect tile)
@@ -507,13 +604,15 @@ public sealed class Workspace(IntRect bounds, int gap)
         }
         else
         {
-            size = MinSize?.Invoke(((WindowNode)node).Window) ?? default;
+            var leaf = (WindowNode)node;
+            var own = leaf.Windows.Select(w => MinSize?.Invoke(w) ?? default).ToList();
+            size = new IntSize(own.Max(m => m.Width), own.Max(m => m.Height) + (leaf.IsStack ? TabBarHeight : 0));
         }
         mins[node] = size;
         return size;
     }
 
-    WindowNode? Find(nint window) => Leaves().FirstOrDefault(leaf => leaf.Window == window);
+    WindowNode? Find(nint window) => Leaves().FirstOrDefault(leaf => leaf.Contains(window));
 
     IEnumerable<WindowNode> Leaves() => root == null ? [] : Leaves(root);
 

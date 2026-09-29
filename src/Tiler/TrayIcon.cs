@@ -64,6 +64,11 @@ internal sealed class TrayIcon : IDisposable
             settings.FloatModifier = k.Key;
             settings.Save();
         }));
+        menu.Items.Add(Choice("Сложить во вкладки: бросить с", FloatKeys, k => k.Text, k => settings.StackModifier == k.Key, k =>
+        {
+            settings.StackModifier = k.Key;
+            settings.Save();
+        }));
 
         menu.Items.Add(new ToolStripSeparator());
         var autostart = new ToolStripMenuItem(elevated ? "Запускать при входе в Windows" : "Запускать при входе в Windows (нужны права администратора)")

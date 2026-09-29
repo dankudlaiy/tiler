@@ -164,6 +164,10 @@ internal static class WindowOps
         return GetMonitorInfoW(monitor, ref info) ? info : null;
     }
 
+    /// <summary>The monitor's scale: 1 at 96 DPI.</summary>
+    public static double Scale(nint monitor) =>
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
+
     public static IntPoint Center(IntRect r) => new(r.Left + r.Width / 2, r.Top + r.Height / 2);
 
     /// <summary>
