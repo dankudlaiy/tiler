@@ -60,8 +60,10 @@ internal static class Program
         };
 
         var settings = Settings.Load();
+        // The sandbox runs next to a normal instance and leaves system settings to it.
+        using var snap = sandbox ? null : new SnapGuard(settings);
         using var controller = new TilerController(settings);
-        using var tray = new TrayIcon(settings, controller, elevated, app.Shutdown);
+        using var tray = new TrayIcon(settings, controller, snap, elevated, app.Shutdown);
         app.Run();
 
         Log.Info("Stopped");

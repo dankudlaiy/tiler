@@ -31,6 +31,12 @@ internal sealed class Settings
     /// <summary>Windows can be resized smaller than their tiles, leaving the rest of the tile empty.</summary>
     public bool FreeSize { get; set; }
 
+    /// <summary>Keep Windows Snap off while Tiler runs.</summary>
+    public bool DisableSnap { get; set; } = true;
+
+    /// <summary>Tiler turned Snap off and still has to turn it back on.</summary>
+    public bool SnapWasOn { get; set; }
+
     /// <summary>Programs whose windows are never tiled, by exe file name.</summary>
     public List<string> IgnoredApps { get; set; } = [];
 

@@ -18,7 +18,7 @@ internal sealed class TrayIcon : IDisposable
     readonly Icon icon;
     readonly nint iconHandle;
 
-    public TrayIcon(Settings settings, TilerController controller, bool elevated, Action exit)
+    public TrayIcon(Settings settings, TilerController controller, SnapGuard? snap, bool elevated, Action exit)
     {
         icon = CreateIcon(out iconHandle);
 
@@ -50,6 +50,12 @@ internal sealed class TrayIcon : IDisposable
             settings.Save();
         }));
         menu.Items.Add(IgnoredApps(controller, settings));
+        if (snap != null)
+        {
+            var snapItem = new ToolStripMenuItem("Выключать Snap Windows") { CheckOnClick = true, Checked = snap.Enabled };
+            snapItem.Click += (_, _) => snap.Enabled = snapItem.Checked;
+            menu.Items.Add(snapItem);
+        }
         menu.Items.Add(Choice("Сделать окно плавающим: бросить с", FloatKeys, k => k.Text, k => settings.FloatModifier == k.Key, k =>
         {
             settings.FloatModifier = k.Key;
