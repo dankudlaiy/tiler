@@ -31,7 +31,8 @@ internal sealed class TilerController : IDisposable
     readonly DispatcherTimer dragTimer;
     readonly WinEventDelegate winEventProc; // kept in a field so the GC doesn't collect the native callback
     readonly List<nint> hooks = [];
-    readonly Dictionary<nint, Monitor> monitors = [];
+    // A layout per monitor and virtual desktop; the ones of the desktops not shown wait until they are.
+    readonly Dictionary<(nint Handle, Guid Desktop), Monitor> monitors = [];
     readonly HashSet<nint> floating = [];
     readonly Dictionary<nint, IntSize> minSizes = [];
     // Shared by all monitors, so a window keeps its size when it moves to another one or comes back from minimized.
@@ -121,8 +122,12 @@ internal sealed class TilerController : IDisposable
         var windows = new List<nint>();
         EnumWindows((hwnd, _) =>
         {
-            if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd))
+            if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true))
+            {
                 windows.Add(hwnd);
+                if (VirtualDesktops.IsOnCurrent(hwnd))
+                    VirtualDesktops.Seen(hwnd);
+            }
             return true;
         }, 0);
         // Bottom of the z-order first, so the windows in front are placed last and keep their spot best.
@@ -135,7 +140,7 @@ internal sealed class TilerController : IDisposable
         }
         foreach (var hwnd in windows.Where(w => !restored.Contains(w)))
             Tile(hwnd, null);
-        Log.Info($"Tiled {windows.Count} windows on {monitors.Count} monitor(s), {restored.Count} into the remembered layout");
+        Log.Info($"Tiled {windows.Count} windows in {monitors.Count} layout(s) (monitors and desktops), {restored.Count} into the remembered layout");
         ScheduleTabs();
     }
 
@@ -290,7 +295,14 @@ internal sealed class TilerController : IDisposable
     /// and the tabs behind the front one of a stack don't count.
     /// </summary>
     Dictionary<nint, IntRect> AllWindows() =>
-        monitors.Values.SelectMany(m => m.Layout.Arrange(frontOnly: true)).ToDictionary(w => w.Key, w => w.Value);
+        Shown().SelectMany(m => m.Layout.Arrange(frontOnly: true)).ToDictionary(w => w.Key, w => w.Value);
+
+    /// <summary>The layouts of the virtual desktop shown now.</summary>
+    IEnumerable<Monitor> Shown()
+    {
+        var desktop = VirtualDesktops.Current();
+        return monitors.Values.Where(m => m.Desktop == desktop);
+    }
 
     /// <summary>Brings the next or previous tab of the active window's stack to the front.</summary>
     void CycleTabs(int step)
@@ -329,7 +341,7 @@ internal sealed class TilerController : IDisposable
     {
         if (paused)
             return;
-        var stacks = monitors.Values.SelectMany(m => m.Layout.Stacks()).ToList();
+        var stacks = Shown().SelectMany(m => m.Layout.Stacks()).ToList();
         while (tabBars.Count < stacks.Count)
             tabBars.Add(new TabBarWindow(ActivateTab));
         for (int i = 0; i < tabBars.Count; i++)
@@ -474,12 +486,20 @@ internal sealed class TilerController : IDisposable
                     break;
                 case EVENT_SYSTEM_MINIMIZESTART:
                 case EVENT_OBJECT_HIDE:
-                case EVENT_OBJECT_CLOAKED:
                     Untile(hwnd);
+                    break;
+                case EVENT_OBJECT_CLOAKED:
+                    OnCloaked(hwnd);
+                    break;
+                case EVENT_OBJECT_UNCLOAKED:
+                    // Switched to its desktop: its layout is the one shown now, and may have changed meanwhile.
+                    if (Owner(hwnd) is { } shown)
+                        MarkDirty(shown);
+                    else
+                        Reconsider(hwnd);
                     break;
                 case EVENT_SYSTEM_MINIMIZEEND:
                 case EVENT_OBJECT_SHOW:
-                case EVENT_OBJECT_UNCLOAKED:
                 case EVENT_OBJECT_LOCATIONCHANGE:
                     Reconsider(hwnd);
                     break;
@@ -510,6 +530,33 @@ internal sealed class TilerController : IDisposable
     }
 
     /// <summary>
+    /// A window got hidden without being closed. When that's because its virtual desktop was switched away from,
+    /// it stays in that desktop's layout; when it was sent to another desktop, it moves to that one's layout.
+    /// Otherwise it's gone from sight and leaves the layout.
+    /// </summary>
+    void OnCloaked(nint hwnd)
+    {
+        if (Owner(hwnd) is not { } owner)
+            return;
+        if (VirtualDesktops.IsOnCurrent(hwnd) || VirtualDesktops.DesktopOf(hwnd) is not { } desktop)
+        {
+            Untile(hwnd);
+            return;
+        }
+        if (desktop != owner.Desktop)
+        {
+            var at = WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.Center(owner.WorkArea);
+            owner.Layout.Remove(hwnd);
+            MarkDirty(owner);
+            var target = MonitorAt(at, desktop);
+            target.Layout.Add(hwnd, at);
+            MarkDirty(target);
+            Log.Info($"Moved {WindowOps.Describe(hwnd)} to another desktop");
+        }
+        ScheduleTabs();
+    }
+
+    /// <summary>
     /// A window changed state on its own: joins the layout when it became an ordinary window
     /// (restored, shown, new) and leaves it when it stopped being one (maximized, went fullscreen).
     /// </summary>
@@ -517,12 +564,13 @@ internal sealed class TilerController : IDisposable
     {
         if (drag?.Window == hwnd || GetAncestor(hwnd, GA_ROOT) != hwnd)
             return;
+        // Windows of the desktops not shown count: Tiler moves them too when their layout changes.
         if (Owner(hwnd) != null)
         {
-            if (!WindowOps.IsTileable(hwnd))
+            if (!WindowOps.IsTileable(hwnd, otherDesktops: true))
                 Untile(hwnd);
         }
-        else if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd))
+        else if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true))
         {
             Log.Info($"Tiling {WindowOps.Describe(hwnd)}");
             Tile(hwnd, null);
@@ -670,7 +718,7 @@ internal sealed class TilerController : IDisposable
         if (point == null && memory?.Claim(hwnd, WindowOps.Key(hwnd)) is { } claim && PlaceRemembered(claim))
             return;
         var at = point ?? (WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.CursorPos());
-        var monitor = MonitorAt(at);
+        var monitor = MonitorAt(at, VirtualDesktops.DesktopOf(hwnd));
         KeepOwnSize(hwnd);
         monitor.Layout.Add(hwnd, at);
         MarkDirty(monitor);
@@ -679,7 +727,7 @@ internal sealed class TilerController : IDisposable
     /// <summary>Puts a window back into its remembered place, with the size it had there. False when its old neighbours aren't here.</summary>
     bool PlaceRemembered(Claim claim)
     {
-        var monitor = MonitorAt(WindowOps.Center(claim.Monitor.WorkArea));
+        var monitor = MonitorAt(WindowOps.Center(claim.Monitor.WorkArea), VirtualDesktops.DesktopOf(claim.Window));
         if (!monitor.Layout.AddLike(claim.Window, claim.Monitor.Root, claim.Place, memory!.Resolve))
             return false;
         if (settings.FreeSize && claim.Place.Size is { } size)
@@ -691,7 +739,7 @@ internal sealed class TilerController : IDisposable
 
     /// <summary>The current layout of every monitor, to come back to.</summary>
     LayoutMemory Snapshot() => new(monitors.Values
-        .Select(m => m.Layout.Save(WindowOps.Key) is { } root ? new SavedMonitor(m.WorkArea, root) : null)
+        .Select(m => m.Layout.Save(WindowOps.Key) is { } root ? new SavedMonitor(m.WorkArea, root, m.Desktop) : null)
         .OfType<SavedMonitor>()
         .ToList());
 
@@ -725,19 +773,21 @@ internal sealed class TilerController : IDisposable
 
     Monitor? Owner(nint hwnd) => monitors.Values.FirstOrDefault(m => m.Layout.Contains(hwnd));
 
-    Monitor MonitorAt(IntPoint point)
+    /// <summary>The layout of the monitor at the point, on the given virtual desktop or else the one shown.</summary>
+    Monitor MonitorAt(IntPoint point, Guid? desktop = null)
     {
         var handle = WindowOps.MonitorAt(point);
-        if (!monitors.TryGetValue(handle, out var monitor))
+        var key = (handle, desktop ?? VirtualDesktops.Current());
+        if (!monitors.TryGetValue(key, out var monitor))
         {
             var workArea = WindowOps.WorkArea(handle);
-            monitor = new Monitor(workArea, new Workspace(LayoutBounds(workArea), settings.Gap)
+            monitor = new Monitor(workArea, key.Item2, new Workspace(LayoutBounds(workArea), settings.Gap)
             {
                 MinSize = MinSizeOf,
                 FreeSizes = settings.FreeSize ? freeSizes : null,
                 TabBarHeight = (int)Math.Round(TabBarDips * WindowOps.Scale(handle)),
             });
-            monitors[handle] = monitor;
+            monitors[key] = monitor;
         }
         return monitor;
     }
@@ -811,9 +861,10 @@ internal sealed class TilerController : IDisposable
         saveTimer.Start();
     }
 
-    sealed class Monitor(IntRect workArea, Workspace layout)
+    sealed class Monitor(IntRect workArea, Guid desktop, Workspace layout)
     {
         public IntRect WorkArea { get; } = workArea;
+        public Guid Desktop { get; } = desktop;
         public Workspace Layout { get; } = layout;
     }
 

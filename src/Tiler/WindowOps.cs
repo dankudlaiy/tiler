@@ -116,7 +116,8 @@ internal static class WindowOps
     /// </summary>
     /// <param name="allowMaximized">Accept a maximized window: dragging it restores it.</param>
     /// <param name="ignoredApps">Leave out the windows of <see cref="IgnoredApps"/>.</param>
-    public static bool IsTileable(nint hwnd, bool allowMaximized = false, bool ignoredApps = true)
+    /// <param name="otherDesktops">Accept windows cloaked because they're on another virtual desktop.</param>
+    public static bool IsTileable(nint hwnd, bool allowMaximized = false, bool ignoredApps = true, bool otherDesktops = false)
     {
         if (hwnd == 0 || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd))
             return false;
@@ -135,7 +136,9 @@ internal static class WindowOps
         // Owned windows are usually dialogs; the ones that can maximize are real app windows.
         if (GetWindow(hwnd, GW_OWNER) != 0 && (style & WS_MAXIMIZEBOX) == 0)
             return false;
-        if (IsCloaked(hwnd) || IgnoredClasses.Contains(ClassName(hwnd)))
+        if (IgnoredClasses.Contains(ClassName(hwnd)))
+            return false;
+        if (IsCloaked(hwnd) && !(otherDesktops && !VirtualDesktops.IsOnCurrent(hwnd)))
             return false;
         if (TitleFilter != null && !Title(hwnd).StartsWith(TitleFilter, StringComparison.Ordinal))
             return false;

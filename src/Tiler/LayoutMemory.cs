@@ -8,8 +8,10 @@ using Tiler.Core;
 
 namespace Tiler;
 
-/// <summary>The tiling of one monitor as it was saved; the monitor is found again by the middle of its work area.</summary>
-internal sealed record SavedMonitor(IntRect WorkArea, SavedNode Root);
+/// <summary>
+/// The tiling of one monitor on one virtual desktop as it was saved; the monitor is found again by the middle of its work area.
+/// </summary>
+internal sealed record SavedMonitor(IntRect WorkArea, SavedNode Root, Guid Desktop = default);
 
 /// <summary>A saved window matched to one that exists now.</summary>
 internal sealed record Claim(nint Window, SavedMonitor Monitor, SavedWindow Place);
