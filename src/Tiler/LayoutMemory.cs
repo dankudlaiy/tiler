@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tiler.Core;
@@ -26,6 +27,8 @@ internal sealed class LayoutMemory(List<SavedMonitor> monitors)
     static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
+        // Keeps "Win+Alt+Left" and Cyrillic titles readable in the file instead of escape codes.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Converters = { new JsonStringEnumConverter() },
     };
 

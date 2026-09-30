@@ -37,7 +37,7 @@ internal sealed class HotkeysWindow : Window
         var grid = new Grid { Margin = new Thickness(20, 16, 20, 16) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 190 });
 
         AddRow(grid, new TextBlock
         {

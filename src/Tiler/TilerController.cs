@@ -45,6 +45,7 @@ internal sealed class TilerController : IDisposable
     bool sessionEnding;
     bool arrangeScheduled;
     bool tabsScheduled;
+    bool desktopCheckScheduled;
     bool paused;
     DragSession? drag;
     HotkeysWindow? hotkeysWindow;
@@ -466,6 +467,7 @@ internal sealed class TilerController : IDisposable
                     // A tab brought forward some other way, from the taskbar or Alt+Tab, say.
                     if (Owner(hwnd) is { } owner && owner.Layout.Activate(hwnd))
                         ScheduleTabs();
+                    ScheduleDesktopCheck();
                     break;
                 case EVENT_OBJECT_NAMECHANGE:
                     if (monitors.Values.Any(m => m.Layout.Stacks().Any(s => s.Windows.Contains(hwnd))))
@@ -497,6 +499,7 @@ internal sealed class TilerController : IDisposable
                         MarkDirty(shown);
                     else
                         Reconsider(hwnd);
+                    ScheduleDesktopCheck();
                     break;
                 case EVENT_SYSTEM_MINIMIZEEND:
                 case EVENT_OBJECT_SHOW:
@@ -544,16 +547,42 @@ internal sealed class TilerController : IDisposable
             return;
         }
         if (desktop != owner.Desktop)
-        {
-            var at = WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.Center(owner.WorkArea);
-            owner.Layout.Remove(hwnd);
-            MarkDirty(owner);
-            var target = MonitorAt(at, desktop);
-            target.Layout.Add(hwnd, at);
-            MarkDirty(target);
-            Log.Info($"Moved {WindowOps.Describe(hwnd)} to another desktop");
-        }
+            MoveToDesktop(hwnd, owner, desktop);
         ScheduleTabs();
+    }
+
+    void MoveToDesktop(nint hwnd, Monitor owner, Guid desktop)
+    {
+        var at = WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.Center(owner.WorkArea);
+        owner.Layout.Remove(hwnd);
+        MarkDirty(owner);
+        var target = MonitorAt(at, desktop);
+        target.Layout.Add(hwnd, at);
+        MarkDirty(target);
+        Log.Info($"Moved {WindowOps.Describe(hwnd)} to another desktop");
+    }
+
+    /// <summary>
+    /// Windows can change desktops without being cloaked: closing a desktop moves its windows to the one
+    /// next to it, in plain sight. After a desktop switch, check where every window really is.
+    /// </summary>
+    void ScheduleDesktopCheck()
+    {
+        if (desktopCheckScheduled)
+            return;
+        desktopCheckScheduled = true;
+        overlay.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            desktopCheckScheduled = false;
+            foreach (var monitor in monitors.Values.ToList())
+            {
+                foreach (var hwnd in monitor.Layout.Windows.ToList())
+                {
+                    if (VirtualDesktops.DesktopOf(hwnd) is { } desktop && desktop != monitor.Desktop)
+                        MoveToDesktop(hwnd, monitor, desktop);
+                }
+            }
+        });
     }
 
     /// <summary>

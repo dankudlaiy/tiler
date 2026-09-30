@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using Tiler.Core;
 using static Tiler.NativeMethods;
 
@@ -74,7 +75,23 @@ internal static class WindowOps
     /// What a window is, in terms that outlive its handle: the program and the window class, plus the title,
     /// which tells apart windows of the same app while it still matches.
     /// </summary>
-    public static (string App, string Title) Key(nint hwnd) => ($"{ExePath(hwnd) ?? "?"}|{ClassName(hwnd)}", Title(hwnd));
+    public static (string App, string Title) Key(nint hwnd) => ($"{ExePath(hwnd) ?? "?"}|{StableClass(ClassName(hwnd))}", Title(hwnd));
+
+    /// <summary>
+    /// The part of a window class name that stays the same from one run of the app to the next. WinForms and WPF
+    /// make theirs up anew each time: "WindowsForms10.Window.8.app.0.3968d8d_r10_ad1", "HwndWrapper[App;;guid]".
+    /// </summary>
+    public static string StableClass(string name)
+    {
+        if (WinFormsClass.Match(name) is { Success: true } winForms)
+            return winForms.Groups[1].Value;
+        if (WpfClass.Match(name) is { Success: true } wpf)
+            return $"HwndWrapper[{wpf.Groups[1].Value}]";
+        return name;
+    }
+
+    static readonly Regex WinFormsClass = new(@"^(WindowsForms10\.[^.]+\.[^.]+)\.app\.", RegexOptions.Compiled);
+    static readonly Regex WpfClass = new(@"^HwndWrapper\[([^;\]]*);", RegexOptions.Compiled);
 
     public static string? ExePath(nint hwnd)
     {

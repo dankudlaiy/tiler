@@ -66,7 +66,7 @@ internal static class Program
             e.Handled = true;
         };
 
-        var settings = Settings.Load();
+        var settings = Settings.Load(sandbox);
         // The sandbox runs next to a normal instance and leaves system settings and updates to it.
         using var snap = sandbox ? null : new SnapGuard(settings);
         using var controller = new TilerController(settings);

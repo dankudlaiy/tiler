@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using static Tiler.NativeMethods;
@@ -19,6 +20,8 @@ internal sealed class Settings
     static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
+        // Keeps "Win+Alt+Left" and Cyrillic titles readable in the file instead of escape codes.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Converters = { new JsonStringEnumConverter() },
     };
 
@@ -52,6 +55,12 @@ internal sealed class Settings
     public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tiler");
     static string FilePath => Path.Combine(Folder, "settings.json");
 
+    /// <summary>The sandbox starts from the real settings but keeps its changes apart, so that testing leaves them alone.</summary>
+    static string SandboxPath => Path.Combine(Folder, "settings.sandbox.json");
+
+    [JsonIgnore]
+    bool sandbox;
+
     /// <summary>Held while dropping a window onto another tile, stacks it there as a tab.</summary>
     public ModifierKey StackModifier { get; set; } = ModifierKey.Shift;
 
@@ -68,12 +77,19 @@ internal sealed class Settings
         _ => VK_CONTROL,
     };
 
-    public static Settings Load()
+    public static Settings Load(bool sandbox)
+    {
+        var settings = Read(sandbox && File.Exists(SandboxPath) ? SandboxPath : FilePath);
+        settings.sandbox = sandbox;
+        return settings;
+    }
+
+    static Settings Read(string path)
     {
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Json) ?? new Settings();
+            if (File.Exists(path))
+                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), Json) ?? new Settings();
         }
         catch (Exception e)
         {
@@ -87,7 +103,7 @@ internal sealed class Settings
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+            File.WriteAllText(sandbox ? SandboxPath : FilePath, JsonSerializer.Serialize(this, Json));
         }
         catch (Exception e)
         {
