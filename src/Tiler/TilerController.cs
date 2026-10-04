@@ -908,7 +908,7 @@ internal sealed class TilerController : IDisposable
             }
             if (hidden.SetEquals(layout.Hidden))
                 continue;
-            Log.Info(hidden.Count == 0 ? "Layer gone" : $"Layer: {monitor.Layer.Count} window(s) over a maximized one, {hidden.Count} under it");
+            Log.Info(coverAt < 0 ? "Layer gone" : $"Layer: {monitor.Layer.Count} window(s) over a maximized one, {hidden.Count} under it");
             layout.Hidden.Clear();
             layout.Hidden.UnionWith(hidden);
             MarkDirty(monitor);
