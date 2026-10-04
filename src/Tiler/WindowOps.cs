@@ -165,6 +165,27 @@ internal static class WindowOps
         return VisualRect(hwnd) is { IsEmpty: false } rect && !CoversMonitor(hwnd, rect);
     }
 
+    /// <summary>
+    /// A window that hides everything under it on its monitor: maximized or fullscreen, shown and opaque.
+    /// Overlays drawn over the whole screen (click-through, tool windows) don't count.
+    /// </summary>
+    public static bool IsCover(nint hwnd, out nint monitor)
+    {
+        monitor = 0;
+        if (hwnd == 0 || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd || ProcessId(hwnd) == OwnProcessId)
+            return false;
+        if ((GetWindowLong(hwnd, GWL_EXSTYLE) & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0)
+            return false;
+        if (IsCloaked(hwnd) || IgnoredClasses.Contains(ClassName(hwnd)))
+            return false;
+        if (TitleFilter != null && !Title(hwnd).StartsWith(TitleFilter, StringComparison.Ordinal))
+            return false;
+        if (!IsZoomed(hwnd) && !(VisualRect(hwnd) is { IsEmpty: false } rect && CoversMonitor(hwnd, rect)))
+            return false;
+        monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        return true;
+    }
+
     static bool CoversMonitor(nint hwnd, IntRect rect)
     {
         if (MonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) is not { } info)

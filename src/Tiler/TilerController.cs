@@ -20,6 +20,12 @@ internal sealed class TilerController : IDisposable
     /// <summary>Height of the tab bar over a stacked tile, before scaling to the monitor's DPI.</summary>
     const int TabBarDips = 30;
 
+    /// <summary>
+    /// A window joining next to another takes its size only when the two are alike: neither is less than
+    /// this share of the other by area. A calculator next to a browser stays a calculator, and the browser stays a browser.
+    /// </summary>
+    const double MatchMinShare = 0.5;
+
     /// <summary>A press on the title bar that moves the mouse less than this is a click, not a drag.</summary>
     const int DragThreshold = 8;
 
@@ -46,6 +52,9 @@ internal sealed class TilerController : IDisposable
     bool arrangeScheduled;
     bool tabsScheduled;
     bool desktopCheckScheduled;
+    bool layersScheduled;
+    // Windows last seen maximized or fullscreen: only a change of that makes a move matter for the layers.
+    readonly HashSet<nint> covers = [];
     bool paused;
     DragSession? drag;
     HotkeysWindow? hotkeysWindow;
@@ -142,6 +151,8 @@ internal sealed class TilerController : IDisposable
         foreach (var hwnd in windows.Where(w => !restored.Contains(w)))
             Tile(hwnd, null);
         Log.Info($"Tiled {windows.Count} windows in {monitors.Count} layout(s) (monitors and desktops), {restored.Count} into the remembered layout");
+        covers.Clear();
+        ScheduleLayers();
         ScheduleTabs();
     }
 
@@ -417,8 +428,9 @@ internal sealed class TilerController : IDisposable
     /// <summary>Gives the tiles on the active window's monitor equal shares.</summary>
     void Equalize()
     {
-        var monitor = Owner(ForegroundWindow()) ?? MonitorAt(WindowOps.CursorPos());
-        monitor.Layout.Equalize();
+        var active = ForegroundWindow();
+        var monitor = Owner(active) ?? MonitorAt(WindowOps.CursorPos());
+        monitor.Layout.Equalize(active);
         MarkDirty(monitor);
     }
 
@@ -507,6 +519,7 @@ internal sealed class TilerController : IDisposable
                     Reconsider(hwnd);
                     break;
             }
+            OnLayersMaybeChanged(type, hwnd);
         }
         catch (Exception e)
         {
@@ -644,6 +657,8 @@ internal sealed class TilerController : IDisposable
         DetectResize(d);
         if (d.Resizing)
         {
+            // Alt while resizing one window of a pair resizes it alone.
+            d.Independent |= WindowOps.IsKeyDown(VK_MENU);
             overlay.HidePreview();
             return;
         }
@@ -689,7 +704,7 @@ internal sealed class TilerController : IDisposable
         {
             if (owner != null && WindowOps.VisualRect(hwnd) is { } rect)
             {
-                owner.Layout.Resize(hwnd, rect);
+                owner.Layout.Resize(hwnd, rect, independent: d.Independent || WindowOps.IsKeyDown(VK_MENU));
                 MarkDirty(owner);
             }
             return;
@@ -718,8 +733,7 @@ internal sealed class TilerController : IDisposable
         }
 
         floating.Remove(hwnd);
-        if (owner == null)
-            KeepOwnSize(hwnd);
+        bool fresh = owner == null && KeepOwnSize(hwnd);
         var target = MonitorAt(d.LastCursor);
         if (owner != null && owner != target)
         {
@@ -727,6 +741,8 @@ internal sealed class TilerController : IDisposable
             MarkDirty(owner);
         }
         Drop(target.Layout, hwnd, d.LastCursor, d.Stacking);
+        if (fresh && !d.Stacking)
+            MatchNeighbour(target, hwnd);
         MarkDirty(target);
         Log.Info($"Dropped {WindowOps.Describe(hwnd)} at {d.LastCursor.X},{d.LastCursor.Y}");
     }
@@ -748,8 +764,10 @@ internal sealed class TilerController : IDisposable
             return;
         var at = point ?? (WindowOps.VisualRect(hwnd) is { } rect ? WindowOps.Center(rect) : WindowOps.CursorPos());
         var monitor = MonitorAt(at, VirtualDesktops.DesktopOf(hwnd));
-        KeepOwnSize(hwnd);
+        bool fresh = KeepOwnSize(hwnd);
         monitor.Layout.Add(hwnd, at);
+        if (fresh)
+            MatchNeighbour(monitor, hwnd);
         MarkDirty(monitor);
     }
 
@@ -785,10 +803,116 @@ internal sealed class TilerController : IDisposable
     /// When windows can be smaller than their tiles, a window joining the layout keeps the size it has,
     /// unless it already has one from before.
     /// </summary>
-    void KeepOwnSize(nint hwnd)
+    /// <returns>True when the window had no size yet: it's new to the layout, not back from minimized.</returns>
+    bool KeepOwnSize(nint hwnd)
     {
-        if (settings.FreeSize && !freeSizes.ContainsKey(hwnd) && WindowOps.VisualRect(hwnd) is { } rect)
-            freeSizes[hwnd] = new FreeSize(rect.Width, rect.Height);
+        if (!settings.FreeSize || freeSizes.ContainsKey(hwnd) || WindowOps.VisualRect(hwnd) is not { } rect)
+            return false;
+        freeSizes[hwnd] = new FreeSize(rect.Width, rect.Height);
+        return true;
+    }
+
+    /// <summary>
+    /// A window new to the layout takes the size of the window whose tile it split, and the two become a pair
+    /// that keeps the same size, so that they look like one arrangement rather than two windows that happen to be there.
+    /// </summary>
+    void MatchNeighbour(Monitor monitor, nint hwnd)
+    {
+        // The neighbour may be hidden under a maximized window: the pair is for when it's shown again.
+        if (!settings.FreeSize || monitor.Layout.Neighbour(hwnd) is not { } neighbour
+            || !monitor.Layout.Arrange(includeHidden: true).TryGetValue(neighbour, out var reference) || WindowOps.VisualRect(hwnd) is not { } own)
+            return;
+        long ownArea = (long)own.Width * own.Height, referenceArea = (long)reference.Width * reference.Height;
+        if (ownArea < MatchMinShare * referenceArea || referenceArea < MatchMinShare * ownArea)
+            return;
+        freeSizes[hwnd] = freeSizes.GetValueOrDefault(neighbour);
+        monitor.Layout.Link(hwnd);
+        Log.Info($"Matched {WindowOps.Describe(hwnd)} to its neighbour");
+    }
+
+    /// <summary>Events that can cover or uncover windows: a maximized window comes, goes, or another comes to the front.</summary>
+    void OnLayersMaybeChanged(uint type, nint hwnd)
+    {
+        switch (type)
+        {
+            case EVENT_SYSTEM_FOREGROUND:
+            case EVENT_SYSTEM_MINIMIZESTART:
+            case EVENT_SYSTEM_MINIMIZEEND:
+            case EVENT_OBJECT_DESTROY:
+            case EVENT_OBJECT_SHOW:
+            case EVENT_OBJECT_HIDE:
+            case EVENT_OBJECT_CLOAKED:
+            case EVENT_OBJECT_UNCLOAKED:
+                covers.Remove(hwnd);
+                ScheduleLayers();
+                break;
+            case EVENT_OBJECT_LOCATIONCHANGE:
+                // Maximizing and restoring show up only as moves, and moves are many: look only for a change.
+                if (WindowOps.IsCover(hwnd, out _) ? covers.Add(hwnd) : covers.Remove(hwnd))
+                    ScheduleLayers();
+                break;
+        }
+    }
+
+    void ScheduleLayers()
+    {
+        if (layersScheduled)
+            return;
+        layersScheduled = true;
+        overlay.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (layersScheduled)
+                UpdateLayers();
+        });
+    }
+
+    /// <summary>
+    /// A maximized or fullscreen window hides the tiled windows under it: they keep their places but take no room,
+    /// and the ones brought forward over it are arranged as if they were alone. Once brought forward, a window
+    /// stays in that layer until the maximized window is gone, so going back and forth between them moves nothing.
+    /// </summary>
+    void UpdateLayers()
+    {
+        layersScheduled = false;
+        if (paused)
+            return;
+        // Top of the z-order first.
+        var order = new List<nint>();
+        EnumWindows((hwnd, _) =>
+        {
+            order.Add(hwnd);
+            return true;
+        }, 0);
+
+        var desktop = VirtualDesktops.Current();
+        foreach (var ((handle, spaceDesktop), monitor) in monitors)
+        {
+            if (spaceDesktop != desktop)
+                continue;
+            var layout = monitor.Layout;
+            int coverAt = order.FindIndex(w => WindowOps.IsCover(w, out var on) && on == handle);
+            var hidden = new HashSet<nint>();
+            if (coverAt < 0)
+            {
+                monitor.Layer.Clear();
+            }
+            else
+            {
+                foreach (var above in order.Take(coverAt))
+                {
+                    if (layout.Contains(above))
+                        monitor.Layer.Add(above);
+                }
+                monitor.Layer.IntersectWith(layout.Windows);
+                hidden.UnionWith(layout.Windows.Where(w => !monitor.Layer.Contains(w)));
+            }
+            if (hidden.SetEquals(layout.Hidden))
+                continue;
+            Log.Info(hidden.Count == 0 ? "Layer gone" : $"Layer: {monitor.Layer.Count} window(s) over a maximized one, {hidden.Count} under it");
+            layout.Hidden.Clear();
+            layout.Hidden.UnionWith(hidden);
+            MarkDirty(monitor);
+        }
     }
 
     void Untile(nint hwnd)
@@ -873,6 +997,9 @@ internal sealed class TilerController : IDisposable
     void ArrangeDirty()
     {
         arrangeScheduled = false;
+        // Whatever changed may have hidden or shown windows: settle that first, so hidden ones aren't moved.
+        if (layersScheduled)
+            UpdateLayers();
         var targets = new Dictionary<nint, IntRect>();
         foreach (var monitor in dirty)
         {
@@ -895,6 +1022,9 @@ internal sealed class TilerController : IDisposable
         public IntRect WorkArea { get; } = workArea;
         public Guid Desktop { get; } = desktop;
         public Workspace Layout { get; } = layout;
+
+        /// <summary>Tiled windows brought forward over the maximized window covering this monitor, if one does.</summary>
+        public HashSet<nint> Layer { get; } = [];
     }
 
     sealed class DragSession(nint window, IntPoint startCursor, IntRect? startRect, bool startedMaximized)
@@ -909,5 +1039,6 @@ internal sealed class TilerController : IDisposable
         public bool Cancelled { get; set; }
         public bool Floating { get; set; }
         public bool Stacking { get; set; }
+        public bool Independent { get; set; }
     }
 }

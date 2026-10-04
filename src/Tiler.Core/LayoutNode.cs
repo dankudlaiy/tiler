@@ -75,10 +75,16 @@ public sealed class SplitNode : LayoutNode
     /// <summary>Share of the area that goes to <see cref="First"/>.</summary>
     public double Ratio { get; internal set; }
 
+    /// <summary>
+    /// The two windows of this split are a pair of the same size: resizing one resizes the other.
+    /// Counts only while both halves are single windows.
+    /// </summary>
+    public bool Linked { get; internal set; }
+
     public LayoutNode First { get; private set; }
     public LayoutNode Second { get; private set; }
 
-    internal override LayoutNode Clone() => new SplitNode(Kind, Ratio, First.Clone(), Second.Clone());
+    internal override LayoutNode Clone() => new SplitNode(Kind, Ratio, First.Clone(), Second.Clone()) { Linked = Linked };
 
     internal void ReplaceChild(LayoutNode child, LayoutNode replacement)
     {

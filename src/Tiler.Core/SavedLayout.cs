@@ -28,12 +28,14 @@ public sealed class SavedWindow(string app, string title, FreeSize? size) : Save
     public FreeSize? Size { get; } = size;
 }
 
-public sealed class SavedSplit(SplitKind kind, double ratio, SavedNode first, SavedNode second) : SavedNode
+/// <param name="Linked">The two windows were a pair of the same size.</param>
+public sealed class SavedSplit(SplitKind kind, double ratio, SavedNode first, SavedNode second, bool linked = false) : SavedNode
 {
     public SplitKind Kind { get; } = kind;
     public double Ratio { get; } = ratio;
     public SavedNode First { get; } = first;
     public SavedNode Second { get; } = second;
+    public bool Linked { get; } = linked;
 }
 
 /// <summary>Windows stacked in one tile, in tab order.</summary>

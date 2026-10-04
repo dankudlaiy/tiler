@@ -32,12 +32,26 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// <summary>Room taken from the top of a stacked tile for its tab bar.</summary>
     public int TabBarHeight { get; set; }
 
+    /// <summary>
+    /// Windows that keep their place in the tree but take no room for now: they're out of sight, under
+    /// a maximized window, say. Their neighbours spread over their tiles until they're shown again,
+    /// and they aren't arranged meanwhile. A stack hides only when all its tabs do.
+    /// </summary>
+    public HashSet<nint> Hidden { get; private set; } = [];
+
     public IEnumerable<nint> Windows => Leaves().SelectMany(leaf => leaf.Windows);
     public int Count => Leaves().Count();
 
     public bool Contains(nint window) => Find(window) != null;
 
-    public Workspace Clone() => new(Bounds, Gap) { root = root?.Clone(), MinSize = MinSize, FreeSizes = FreeSizes, TabBarHeight = TabBarHeight };
+    public Workspace Clone() => new(Bounds, Gap)
+    {
+        root = root?.Clone(),
+        MinSize = MinSize,
+        FreeSizes = FreeSizes,
+        TabBarHeight = TabBarHeight,
+        Hidden = [.. Hidden],
+    };
 
     /// <summary>
     /// Adds a window. With a point, the tile nearest to it is split on the side the point is on;
@@ -57,7 +71,8 @@ public sealed class Workspace(IntRect bounds, int gap)
             return;
         }
 
-        var tiles = ArrangeLeaves();
+        // With every window hidden there's nothing to see; it goes where it would go among them.
+        var tiles = ArrangeLeaves() is { Count: > 0 } visible ? visible : ArrangeLeaves(includeHidden: true);
         var candidates = new List<(nint Target, DropZone Zone)>();
         if (point is { } p)
         {
@@ -121,7 +136,10 @@ public sealed class Workspace(IntRect bounds, int gap)
             trial.InsertBeside(trial.CommonAncestor(nearby.Select(n => trial.Find(n.Active)!)), new WindowNode(window), split.Kind, first, split.Ratio);
             if (!trial.Fits())
                 return false;
-            InsertBeside(CommonAncestor(nearby), new WindowNode(window), split.Kind, first, split.Ratio);
+            var target = CommonAncestor(nearby);
+            InsertBeside(target, new WindowNode(window), split.Kind, first, split.Ratio);
+            if (split.Linked && target is WindowNode { IsStack: false } && Find(window)!.Parent is { } inserted)
+                inserted.Linked = true;
             return true;
         }
         return false;
@@ -133,7 +151,7 @@ public sealed class Workspace(IntRect bounds, int gap)
     SavedNode Save(LayoutNode node, Func<nint, (string App, string Title)> describe)
     {
         if (node is SplitNode split)
-            return new SavedSplit(split.Kind, split.Ratio, Save(split.First, describe), Save(split.Second, describe));
+            return new SavedSplit(split.Kind, split.Ratio, Save(split.First, describe), Save(split.Second, describe), PairOf(split) != null);
         var leaf = (WindowNode)node;
         if (leaf.IsStack)
             return new SavedTabs(leaf.Windows.Select(w => SaveWindow(w, describe)).ToList(), leaf.Windows.ToList().IndexOf(leaf.Active));
@@ -325,15 +343,56 @@ public sealed class Workspace(IntRect bounds, int gap)
         return true;
     }
 
+    /// <summary>The window whose tile this window's tile was split from, when that's a single window.</summary>
+    public nint? Neighbour(nint window)
+    {
+        if (Find(window) is not { IsStack: false, Parent: { } split } leaf)
+            return null;
+        return (split.First == leaf ? split.Second : split.First) is WindowNode { IsStack: false } other ? other.Active : null;
+    }
+
+    /// <summary>The other window of the window's pair of the same size, if it's in one.</summary>
+    public nint? Partner(nint window) =>
+        Find(window) is { Parent: { } split } && PairOf(split) is var (a, b) ? (a.Active == window ? b.Active : a.Active) : null;
+
+    /// <summary>Makes the window and its <see cref="Neighbour"/> a pair of the same size, or no longer one.</summary>
+    public bool Link(nint window, bool linked = true)
+    {
+        if (Neighbour(window) == null || Find(window)!.Parent is not { } split || split.Linked == linked)
+            return false;
+        split.Linked = linked;
+        return true;
+    }
+
+    /// <summary>The two single windows of a linked split; null when it isn't linked or a half has become more.</summary>
+    static (WindowNode, WindowNode)? PairOf(SplitNode split) =>
+        split.Linked && split.First is WindowNode { IsStack: false } a && split.Second is WindowNode { IsStack: false } b ? (a, b) : null;
+
     /// <summary>
     /// Gives every window in a row or column the same share: three side by side get a third each,
-    /// even though they are two nested splits.
+    /// even though they are two nested splits. With <see cref="FreeSizes"/>, side-by-side windows also
+    /// become pairs of the same size, taking the size of <paramref name="reference"/> when it's one of them.
     /// </summary>
-    public void Equalize()
+    public void Equalize(nint? reference = null)
     {
-        if (root != null)
-            Equalize(root, Bounds);
+        if (root == null)
+            return;
+        Equalize(root, Bounds);
+        if (FreeSizes == null)
+            return;
+        foreach (var split in Splits(root))
+        {
+            if (split.First is not WindowNode { IsStack: false } a || split.Second is not WindowNode { IsStack: false } b)
+                continue;
+            var (from, to) = b.Active == reference ? (b, a) : (a, b);
+            FreeSizes[to.Active] = FreeSizes.GetValueOrDefault(from.Active);
+            split.Linked = true;
+        }
     }
+
+    static IEnumerable<SplitNode> Splits(LayoutNode node) => node is SplitNode split
+        ? Splits(split.First).Concat(Splits(split.Second)).Append(split)
+        : [];
 
     void Equalize(LayoutNode node, IntRect area)
     {
@@ -369,14 +428,32 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// With <see cref="FreeSizes"/>, only an edge pulled out past the tile moves a split line;
     /// inside the tile the window just keeps the size it was given.
     /// </summary>
-    public bool Resize(nint window, IntRect newRect)
+    /// <param name="independent">Resize a window of a pair on its own, which ends the pair.</param>
+    public bool Resize(nint window, IntRect newRect, bool independent = false)
     {
         var leaf = Find(window);
         if (leaf == null)
             return false;
 
         var rects = ArrangeNodes();
-        var tile = rects[leaf];
+        if (!rects.TryGetValue(leaf, out var tile))
+            return false;
+        if (FreeSizes != null && leaf.Parent is { } parent && PairOf(parent) is var (a, b))
+        {
+            if (independent)
+            {
+                parent.Linked = false;
+            }
+            else
+            {
+                // The pair keeps the border between them in the middle: both windows change alike within their tiles.
+                var shared = FreeSize.Of(newRect, tile);
+                bool same = FreeSizes.TryGetValue(a.Active, out var sa) && sa == shared && FreeSizes.TryGetValue(b.Active, out var sb) && sb == shared;
+                FreeSizes[a.Active] = shared;
+                FreeSizes[b.Active] = shared;
+                return !same;
+            }
+        }
         // Tabs fill their tile below the bar; the bar moves with the window's top edge.
         if (leaf.IsStack)
             return MoveSplits(leaf, rects, newRect with { Top = newRect.Top - TabBarHeight });
@@ -422,6 +499,9 @@ public sealed class Workspace(IntRect bounds, int gap)
             var area = rects[split];
             var childRect = rects[child];
             bool first = child == split.First;
+            // With the other half hidden, this split's line isn't on screen.
+            if (IsHidden(first ? split.Second : split.First))
+                continue;
             if (split.Kind == SplitKind.Columns)
             {
                 if (first && old.Right == childRect.Right && newRect.Right != old.Right)
@@ -442,10 +522,11 @@ public sealed class Workspace(IntRect bounds, int gap)
 
     /// <summary>Visual rectangle of every window; the tabs of a stack share it below the bar.</summary>
     /// <param name="frontOnly">Only the tab in front of each stack: the windows one can see.</param>
-    public Dictionary<nint, IntRect> Arrange(bool frontOnly = false)
+    /// <param name="includeHidden">Where the <see cref="Hidden"/> windows would be if they were shown.</param>
+    public Dictionary<nint, IntRect> Arrange(bool frontOnly = false, bool includeHidden = false)
     {
         var result = new Dictionary<nint, IntRect>();
-        foreach (var (leaf, tile) in ArrangeLeaves())
+        foreach (var (leaf, tile) in ArrangeLeaves(includeHidden))
         {
             if (!leaf.IsStack)
             {
@@ -550,10 +631,10 @@ public sealed class Workspace(IntRect bounds, int gap)
     static IntPoint Clamp(IntPoint p, IntRect r) =>
         new(Math.Clamp(p.X, r.Left, Math.Max(r.Left, r.Right - 1)), Math.Clamp(p.Y, r.Top, Math.Max(r.Top, r.Bottom - 1)));
 
-    Dictionary<WindowNode, IntRect> ArrangeLeaves()
+    Dictionary<WindowNode, IntRect> ArrangeLeaves(bool includeHidden = false)
     {
         var result = new Dictionary<WindowNode, IntRect>();
-        foreach (var (node, rect) in ArrangeNodes())
+        foreach (var (node, rect) in ArrangeNodes(includeHidden))
         {
             if (node is WindowNode leaf)
                 result[leaf] = rect;
@@ -561,23 +642,47 @@ public sealed class Workspace(IntRect bounds, int gap)
         return result;
     }
 
-    Dictionary<LayoutNode, IntRect> ArrangeNodes()
+    /// <summary>The rectangle of every node one can see; hidden ones are left out unless asked for.</summary>
+    Dictionary<LayoutNode, IntRect> ArrangeNodes(bool includeHidden = false)
     {
         var result = new Dictionary<LayoutNode, IntRect>();
-        if (root != null)
+        var hidden = Hidden;
+        if (includeHidden)
+            Hidden = [];
+        try
         {
-            var mins = new Dictionary<LayoutNode, IntSize>();
-            MinSizeOf(root, mins);
-            Arrange(root, Bounds, result, mins);
+            if (root != null && !IsHidden(root))
+            {
+                var mins = new Dictionary<LayoutNode, IntSize>();
+                MinSizeOf(root, mins);
+                Arrange(root, Bounds, result, mins);
+            }
+        }
+        finally
+        {
+            Hidden = hidden;
         }
         return result;
     }
+
+    bool IsHidden(LayoutNode node) => Hidden.Count > 0 && node switch
+    {
+        WindowNode leaf => leaf.Windows.All(Hidden.Contains),
+        SplitNode split => IsHidden(split.First) && IsHidden(split.Second),
+        _ => false,
+    };
 
     void Arrange(LayoutNode node, IntRect area, Dictionary<LayoutNode, IntRect> result, Dictionary<LayoutNode, IntSize> mins)
     {
         result[node] = area;
         if (node is SplitNode split)
         {
+            // A half that's hidden gives the other half the whole area.
+            if (IsHidden(split.First) || IsHidden(split.Second))
+            {
+                Arrange(IsHidden(split.First) ? split.Second : split.First, area, result, mins);
+                return;
+            }
             var (firstMin, secondMin) = (mins[split.First], mins[split.Second]);
             var (first, second) = split.Kind == SplitKind.Columns
                 ? LayoutMath.SplitArea(area, split.Kind, split.Ratio, Gap, firstMin.Width, secondMin.Width)
@@ -598,9 +703,14 @@ public sealed class Workspace(IntRect bounds, int gap)
         {
             var a = MinSizeOf(split.First, mins);
             var b = MinSizeOf(split.Second, mins);
-            size = split.Kind == SplitKind.Columns
-                ? new IntSize(a.Width + Gap + b.Width, Math.Max(a.Height, b.Height))
-                : new IntSize(Math.Max(a.Width, b.Width), a.Height + Gap + b.Height);
+            if (IsHidden(split.First))
+                size = b;
+            else if (IsHidden(split.Second))
+                size = a;
+            else
+                size = split.Kind == SplitKind.Columns
+                    ? new IntSize(a.Width + Gap + b.Width, Math.Max(a.Height, b.Height))
+                    : new IntSize(Math.Max(a.Width, b.Width), a.Height + Gap + b.Height);
         }
         else
         {
