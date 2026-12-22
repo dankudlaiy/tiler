@@ -25,6 +25,7 @@ internal static class NativeMethods
 
     public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
+    public const long WS_POPUP = 0x80000000L;
     public const long WS_CHILD = 0x40000000L;
     public const long WS_THICKFRAME = 0x00040000L;
     public const long WS_MAXIMIZEBOX = 0x00010000L;
@@ -39,7 +40,14 @@ internal static class NativeMethods
     public const uint GA_ROOT = 2;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_CLOAK = 13;
     public const int DWMWA_CLOAKED = 14;
+    public const uint DWM_TNP_RECTDESTINATION = 0x01;
+    public const uint DWM_TNP_RECTSOURCE = 0x02;
+    public const uint DWM_TNP_OPACITY = 0x04;
+    public const uint DWM_TNP_VISIBLE = 0x08;
+    public const uint PM_REMOVE = 0x0001;
+    public const int SW_SHOWNOACTIVATE = 4;
 
     public const nint HWND_TOP = 0;
     public static readonly nint HWND_TOPMOST = -1;
@@ -337,6 +345,68 @@ internal static class NativeMethods
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmFlush();
+
+    /// <summary>Unlike most structs of the Windows API, those of DWM have no padding.</summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public record struct DWM_THUMBNAIL_PROPERTIES
+    {
+        public uint dwFlags;
+        public RECT rcDestination;
+        public RECT rcSource;
+        public byte opacity;
+        public int fVisible;
+        public int fSourceClientAreaOnly;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SIZE
+    {
+        public int Width, Height;
+    }
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmRegisterThumbnail(nint destination, nint source, out nint thumbnail);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmUnregisterThumbnail(nint thumbnail);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmQueryThumbnailSourceSize(nint thumbnail, out SIZE size);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmUpdateThumbnailProperties(nint thumbnail, ref DWM_THUMBNAIL_PROPERTIES properties);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern nint CreateWindowExW(uint exStyle, string className, string title, uint style, int x, int y, int width, int height,
+        nint parent, nint menu, nint instance, nint param);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DestroyWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindow(nint hwnd, int command);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSG
+    {
+        public nint hwnd;
+        public uint message;
+        public nint wParam, lParam;
+        public uint time;
+        public POINT pt;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool PeekMessageW(out MSG message, nint hwnd, uint min, uint max, uint remove);
+
+    [DllImport("user32.dll")]
+    public static extern nint DispatchMessageW(ref MSG message);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct MARGINS

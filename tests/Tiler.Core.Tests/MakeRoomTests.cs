@@ -197,4 +197,88 @@ public class MakeRoomTests
 
         Assert.False(ws.MoveBorder(border, 300));
     }
+
+    static Workspace Single()
+    {
+        var ws = new Workspace(IntRect.FromSize(0, 0, 2000, 1000), 10) { MakeRoom = true, AloneSizes = [] };
+        ws.Add(A);
+        return ws;
+    }
+
+    [Fact]
+    public void A_window_on_its_own_gets_narrower_first_then_smaller_as_a_whole()
+    {
+        var ws = Single();
+        Assert.True(ws.Grow(A, 1 / 1.12));
+        var narrow = ws.Arrange()[A];
+        Assert.Equal(1000, narrow.Height);
+        AssertClose(1786, narrow.Width);
+        AssertClose(1000, (narrow.Left + narrow.Right) / 2);
+
+        for (int i = 0; i < 6; i++)
+            ws.Grow(A, 1 / 1.12);
+        var small = ws.Arrange()[A];
+        Assert.True(small.Height < 1000);
+        Assert.Equal(4 / 3.0, small.Width / (double)small.Height, 0.01);
+        AssertClose(500, (small.Top + small.Bottom) / 2);
+    }
+
+    [Fact]
+    public void A_window_on_its_own_grows_back_the_way_it_shrank()
+    {
+        var ws = Single();
+        var sizes = new List<IntRect>();
+        for (int i = 0; i < 8; i++)
+        {
+            sizes.Add(ws.Arrange()[A]);
+            ws.Grow(A, 1 / 1.12);
+        }
+        sizes.Reverse();
+        foreach (var expected in sizes)
+        {
+            ws.Grow(A, 1.12);
+            var actual = ws.Arrange()[A];
+            AssertClose(expected.Width, actual.Width, 6);
+            AssertClose(expected.Height, actual.Height, 6);
+        }
+        Assert.Equal(ws.Bounds, ws.Arrange()[A]);
+        Assert.False(ws.Grow(A, 1.12));
+    }
+
+    [Fact]
+    public void A_window_on_its_own_stops_at_its_minimum_size()
+    {
+        var ws = Single();
+        ws.MinSize = _ => new IntSize(900, 700);
+        for (int i = 0; i < 40; i++)
+            ws.Grow(A, 1 / 1.12);
+
+        Assert.Equal(new IntSize(900, 700), new IntSize(ws.Arrange()[A].Width, ws.Arrange()[A].Height));
+        Assert.False(ws.Grow(A, 1 / 1.12));
+    }
+
+    [Fact]
+    public void Its_own_size_waits_while_others_are_there()
+    {
+        var ws = Single();
+        ws.Grow(A, 1 / 1.12);
+        var alone = ws.Arrange()[A];
+        ws.Add(B);
+        Assert.Equal(995, ws.Arrange()[A].Width);
+        Assert.Equal(1000, ws.Arrange()[A].Height);
+        ws.Remove(B);
+
+        Assert.Equal(alone, ws.Arrange()[A]);
+        ws.Equalize();
+        Assert.Equal(ws.Bounds, ws.Arrange()[A]);
+    }
+
+    [Fact]
+    public void Dragging_the_edge_of_a_window_on_its_own_resizes_it()
+    {
+        var ws = Single();
+        Assert.True(ws.Resize(A, new IntRect(0, 0, 1500, 1000)));
+
+        Assert.Equal(new IntRect(250, 0, 1750, 1000), ws.Arrange()[A]);
+    }
 }

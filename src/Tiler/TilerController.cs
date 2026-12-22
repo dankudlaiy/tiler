@@ -50,6 +50,8 @@ internal sealed class TilerController : IDisposable
     readonly Dictionary<nint, IntSize> minSizes = [];
     // Shared by all monitors, so a window keeps its size when it moves to another one or comes back from minimized.
     readonly Dictionary<nint, FreeSize> freeSizes = [];
+    // Sizes of windows for when they have a monitor to themselves; with others there they fill their tiles.
+    readonly Dictionary<nint, FreeSize> aloneSizes = [];
     readonly HashSet<Monitor> dirty = [];
     readonly DispatcherTimer saveTimer;
     readonly bool sandbox = WindowOps.TitleFilter != null;
@@ -409,10 +411,7 @@ internal sealed class TilerController : IDisposable
         {
             foreach (var monitor in Shown())
             {
-                var between = monitor.Layout.Borders();
-                if (between.Count == 0)
-                    continue;
-                gaps.AddRange(between);
+                gaps.AddRange(monitor.Layout.Borders());
                 resizable.UnionWith(monitor.Layout.Arrange(frontOnly: true).Keys);
             }
         }
@@ -465,12 +464,7 @@ internal sealed class TilerController : IDisposable
         }, 0);
         if (front == 0 || above == shown.Count)
             return;
-        nint after = GetWindow(front, GW_HWNDPREV);
-        while (shown.Contains(after))
-            after = GetWindow(after, GW_HWNDPREV);
-        // Below an always-on-top window it would become one itself.
-        if (after != 0 && (GetWindowLong(after, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
-            after = HWND_TOP;
+        nint after = WindowOps.JustAbove(front, shown.Contains);
         foreach (var hwnd in shown)
             SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
     }
@@ -592,6 +586,7 @@ internal sealed class TilerController : IDisposable
             border.Close();
         winEvents.Dispose();
         dragTimer.Stop();
+        animator.Dispose();
         overlay.Close();
     }
 
@@ -608,7 +603,8 @@ internal sealed class TilerController : IDisposable
                     // A tab brought forward some other way, from the taskbar or Alt+Tab, say.
                     if (Owner(hwnd) is { } owner && owner.Layout.Activate(hwnd))
                         ScheduleTabs();
-                    // A window that comes forward comes over the gaps next to it.
+                    // A window that comes forward comes over the gaps next to it, and over the pictures of windows on the move.
+                    animator.Restack();
                     ScheduleBorders();
                     ScheduleDesktopCheck();
                     break;
@@ -626,6 +622,7 @@ internal sealed class TilerController : IDisposable
                     floating.Remove(hwnd);
                     minSizes.Remove(hwnd);
                     freeSizes.Remove(hwnd);
+                    aloneSizes.Remove(hwnd);
                     arranged.Remove(hwnd);
                     Untile(hwnd);
                     WindowOps.Forget(hwnd);
@@ -955,8 +952,8 @@ internal sealed class TilerController : IDisposable
         var monitor = MonitorAt(WindowOps.Center(claim.Monitor.WorkArea), VirtualDesktops.DesktopOf(claim.Window));
         if (!monitor.Layout.AddLike(claim.Window, claim.Monitor.Root, claim.Place, memory!.Resolve))
             return false;
-        if (settings.FreeSize && claim.Place.Size is { } size)
-            freeSizes[claim.Window] = size;
+        if (claim.Place.Size is { } size)
+            (settings.FreeSize ? freeSizes : aloneSizes)[claim.Window] = size;
         MarkDirty(monitor);
         Log.Info($"Restored {WindowOps.Describe(claim.Window)}");
         return true;
@@ -1116,6 +1113,7 @@ internal sealed class TilerController : IDisposable
             {
                 MinSize = MinSizeOf,
                 FreeSizes = settings.FreeSize ? freeSizes : null,
+                AloneSizes = aloneSizes,
                 MakeRoom = !settings.FreeSize,
                 TabBarHeight = (int)Math.Round(TabBarDips * WindowOps.Scale(handle)),
             });

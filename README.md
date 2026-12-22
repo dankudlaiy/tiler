@@ -12,6 +12,7 @@ Automatic window tiling for Windows 10/11 in the spirit of [komorebi](https://gi
 - **Layers.** A maximized or full-screen window hides what is under it: those windows take no room and stay where they are, while windows brought forward over it (taskbar, Alt+Tab, newly opened) are tiled as if they were the only ones — a single one is centered. The layer is sticky: switching back and forth moves nothing. Minimize, close or restore the maximized window and everything is back in place.
 - **New, restored and shown windows** join the layout automatically; closed and minimized ones leave it and their neighbours close the gap.
 - **Resizing.** Hold **Alt** and turn the mouse wheel anywhere over a window: it grows or shrinks and the others make room for it. Over the empty part of a title bar the wheel does it without Alt. Or drag the gap between two tiles: both sides follow the mouse, and the gap settles at a quarter, a third or a half when it comes close. Dragging the edge of a window works too.
+- **A window on its own** can be resized as well and stays centered. It gets narrower first, down to the shape of a page (4:3), and only then smaller as a whole; it grows back the same way. When another window joins, both fill the screen, and when that one leaves, the first gets its own size back. Win+Alt+= makes it fill the screen again.
 - **Making room.** A window that joins a row or column takes a share from all of it, not just from the window it is dropped beside; one that leaves gives its share back to all. Win+Alt+= makes the shares equal again.
 - **Windows smaller than their tile** (tray option, off by default; it replaces the wheel, the draggable gaps and making room). A window smaller than its tile is centered in it. Windows joining the layout keep their size (a window larger than its tile shrinks to fit). Shrink a window and it stays that size while its neighbours stay put; drag its edge past the tile and the shared border moves as usual; stretch it to the full tile and it fills the tile again. The size is kept when the window is dragged, minimized or moved to another monitor.
 - **Pairs of the same size** (with smaller-than-tile windows). A window joining next to another takes its size, and the two become a pair: resize one and the other follows, the border between them staying in the middle. Hold **Alt** while resizing to change just one and end the pair; Win+Alt+= pairs them again. Windows of very different sizes (one less than half the other by area) keep their own.
@@ -22,7 +23,7 @@ Automatic window tiling for Windows 10/11 in the spirit of [komorebi](https://gi
 - **Hotkeys** (rebind them from the tray, *Горячие клавиши…*): Win+Alt+arrows move the focus to the neighbouring window, across monitors too; Win+Alt+Shift+arrows swap with it; Win+Alt+F floats a window or puts it back; Win+Alt+= equalizes the tiles; Win+Alt+P pauses.
 - **The layout is remembered** across restarts, display changes and a pause: windows go back beside their old neighbours, in any order they turn up. Each virtual desktop has a layout of its own.
 - **Esc** while dragging cancels.
-- Everything is animated; windows glide to their tiles.
+- Everything is animated; windows glide to their tiles at the full refresh rate of the screen, however slow the apps are.
 
 Not tiled: dialogs, always-on-top windows (picture-in-picture etc.), non-resizable windows.
 
@@ -61,7 +62,7 @@ A published exe checks for the latest release once a day and offers the update i
   - `TilerController` — `SetWinEventHook` hooks (drag, show/hide, minimize, location change, foreground), one `Workspace` per monitor and virtual desktop, layers;
   - `OverlayWindow` — transparent overlay that draws the layout ghosts; `TabBarWindow` — the tabs over a stack; `BorderWindow` — a gap between tiles, to drag;
   - `MouseWheel` — a low-level mouse hook on its own thread that takes the wheel for resizing;
-  - `Animator` — smooth window movement, one thread per window and one `SetWindowPos` per frame, also while a gap is dragged;
+  - `Animator` — smooth movement: springs move live pictures of the windows, and the real windows are resized once or twice behind them; `Scene` — the picture of the screen, put together from DWM thumbnails;
   - `WindowOps` — decides which windows to tile and corrects for the invisible frame (`DWMWA_EXTENDED_FRAME_BOUNDS`);
   - `LayoutMemory`, `Hotkeys`, `VirtualDesktops`, `SnapGuard`, `Autostart`, `Updater` — the saved layout, hotkeys, virtual desktops, Snap, start at logon and updates.
 

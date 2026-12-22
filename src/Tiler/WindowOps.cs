@@ -202,6 +202,22 @@ internal static class WindowOps
 
     public static nint MonitorAt(IntPoint p) => MonitorFromPoint(new POINT { X = p.X, Y = p.Y }, MONITOR_DEFAULTTONEAREST);
 
+    /// <summary>The whole monitor.</summary>
+    public static IntRect MonitorRect(nint monitor) => MonitorInfo(monitor) is { } info ? ToRect(info.rcMonitor) : default;
+
+    /// <summary>
+    /// What to put a window after for it to be right above <paramref name="hwnd"/>, itself not always on top.
+    /// Windows takes only the window to go below, and below an always-on-top one a window would become one too.
+    /// </summary>
+    /// <param name="own">The windows being placed, which don't count.</param>
+    public static nint JustAbove(nint hwnd, Func<nint, bool> own)
+    {
+        nint above = GetWindow(hwnd, GW_HWNDPREV);
+        while (above != 0 && own(above))
+            above = GetWindow(above, GW_HWNDPREV);
+        return above == 0 || (GetWindowLong(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 ? HWND_TOP : above;
+    }
+
     /// <summary>The monitor without the taskbar and docked app bars.</summary>
     public static IntRect WorkArea(nint monitor) => MonitorInfo(monitor) is { } info ? ToRect(info.rcWork) : default;
 

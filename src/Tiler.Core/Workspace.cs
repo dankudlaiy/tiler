@@ -29,6 +29,12 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// </summary>
     const double RoomyShare = 1 / 6.0;
 
+    /// <summary>Width to height of a window on its own that's comfortable to read; a wider one is narrowed first.</summary>
+    const double PageShape = 4 / 3.0;
+
+    /// <summary>The least share of the workspace's width and height a window on its own can be shrunk to.</summary>
+    const double MinAloneShare = 0.25;
+
     LayoutNode? root;
 
     public IntRect Bounds { get; set; } = bounds;
@@ -43,6 +49,12 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// Null: every window fills its tile, and resizing one only moves the borders with its neighbours.
     /// </summary>
     public Dictionary<nint, FreeSize>? FreeSizes { get; set; }
+
+    /// <summary>
+    /// Sizes of windows that have the workspace to themselves, centred in it, while <see cref="FreeSizes"/> is null.
+    /// They count only then: as soon as there's another window, both fill their tiles.
+    /// </summary>
+    public Dictionary<nint, FreeSize>? AloneSizes { get; set; }
 
     /// <summary>
     /// The windows of a row or column make room for one another: one that joins it takes a share from all of them,
@@ -70,6 +82,7 @@ public sealed class Workspace(IntRect bounds, int gap)
         root = root?.Clone(),
         MinSize = MinSize,
         FreeSizes = FreeSizes,
+        AloneSizes = AloneSizes,
         MakeRoom = MakeRoom,
         TabBarHeight = TabBarHeight,
         Hidden = [.. Hidden],
@@ -190,7 +203,7 @@ public sealed class Workspace(IntRect bounds, int gap)
     SavedWindow SaveWindow(nint window, Func<nint, (string App, string Title)> describe)
     {
         var (app, title) = describe(window);
-        FreeSize? size = FreeSizes != null && FreeSizes.TryGetValue(window, out var s) ? s : null;
+        FreeSize? size = (FreeSizes ?? AloneSizes)?.TryGetValue(window, out var s) == true ? s : null;
         return new SavedWindow(app, title, size);
     }
 
@@ -424,7 +437,11 @@ public sealed class Workspace(IntRect bounds, int gap)
             return;
         Equalize(root, Bounds);
         if (FreeSizes == null)
+        {
+            if (Alone() is { } alone)
+                AloneSizes?.Remove(alone);
             return;
+        }
         foreach (var split in Splits(root))
         {
             if (split.First is not WindowNode { IsStack: false } a || split.Second is not WindowNode { IsStack: false } b)
@@ -503,7 +520,14 @@ public sealed class Workspace(IntRect bounds, int gap)
         if (leaf.IsStack)
             return MoveSplits(leaf, rects, newRect with { Top = newRect.Top - TabBarHeight });
         if (FreeSizes == null)
-            return MoveSplits(leaf, rects, newRect);
+        {
+            if (AloneSizes == null || Alone() != window)
+                return MoveSplits(leaf, rects, newRect);
+            var alone = FreeSize.Of(newRect, tile);
+            bool differs = AloneSizes.GetValueOrDefault(window) != alone;
+            AloneSizes[window] = alone;
+            return differs;
+        }
 
         var (left, right) = Reach(tile.Left, tile.Right, newRect.Left, newRect.Right);
         var (top, bottom) = Reach(tile.Top, tile.Bottom, newRect.Top, newRect.Bottom);
@@ -588,7 +612,9 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// <summary>The window's rectangle in its tile: all of it, or the size the user gave it.</summary>
     IntRect Place(nint window, IntRect tile)
     {
-        if (FreeSizes == null || !FreeSizes.TryGetValue(window, out var size))
+        // Any other window in sight takes a part of the bounds.
+        var sizes = FreeSizes ?? (tile == Bounds ? AloneSizes : null);
+        if (sizes == null || !sizes.TryGetValue(window, out var size))
             return tile;
         return size.Place(tile, MinSize?.Invoke(window) ?? default);
     }
@@ -644,6 +670,8 @@ public sealed class Workspace(IntRect bounds, int gap)
         var rects = ArrangeNodes();
         if (Find(window) is not { } leaf || !rects.TryGetValue(leaf, out var before))
             return false;
+        if (Alone() == window)
+            return GrowAlone(window, factor);
 
         var old = new List<(SplitNode Split, double Ratio)>();
         double columns = factor, rows = factor;
@@ -668,6 +696,50 @@ public sealed class Workspace(IntRect bounds, int gap)
         foreach (var (split, ratio) in old)
             split.Ratio = ratio;
         return false;
+    }
+
+    /// <summary>The only window in sight, when there's just one and it isn't stacked with others.</summary>
+    nint? Alone()
+    {
+        var leaves = ArrangeLeaves();
+        return leaves.Count == 1 && leaves.Keys.First() is { IsStack: false } leaf ? leaf.Active : null;
+    }
+
+    /// <summary>
+    /// Resizes a window with nobody around to give or take room. From filling the screen it first gets narrower, down
+    /// to the shape of a page, since on a wide screen it's the width that's too much; after that it shrinks as a whole.
+    /// It grows back the same way: to the full height first, then in width.
+    /// </summary>
+    bool GrowAlone(nint window, double factor)
+    {
+        if (AloneSizes == null || FreeSizes != null)
+            return false;
+        var before = Place(window, Bounds);
+        var min = MinSize?.Invoke(window) ?? default;
+        double minWidth = Math.Max(min.Width, Bounds.Width * MinAloneShare), minHeight = Math.Max(min.Height, Bounds.Height * MinAloneShare);
+        double width = before.Width, height = before.Height;
+        // In logarithms, so that a step up and a step down undo each other.
+        double step = Math.Abs(Math.Log(factor));
+        if (factor < 1)
+        {
+            double narrowing = Math.Clamp(Math.Log(width / (height * PageShape)), 0, step);
+            double whole = Math.Exp(narrowing - step);
+            (width, height) = (width * Math.Exp(-narrowing) * whole, height * whole);
+        }
+        else
+        {
+            double whole = Math.Clamp(Math.Log(Math.Min(Bounds.Width / width, Bounds.Height / height)), 0, step);
+            double rest = Math.Exp(step - whole);
+            (width, height) = (width * Math.Exp(whole) * rest, height * Math.Exp(whole) * rest);
+        }
+        width = Math.Clamp(width, Math.Min(minWidth, Bounds.Width), Bounds.Width);
+        height = Math.Clamp(height, Math.Min(minHeight, Bounds.Height), Bounds.Height);
+        // On the way out, a few pixels short of the edge are only the rounding of the steps before.
+        double close = factor > 1 ? 10 : 1;
+        AloneSizes[window] = new FreeSize(
+            Bounds.Width - width < close ? null : (int)Math.Round(width),
+            Bounds.Height - height < close ? null : (int)Math.Round(height));
+        return Place(window, Bounds) != before;
     }
 
     /// <summary>
