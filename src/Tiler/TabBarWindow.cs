@@ -20,12 +20,12 @@ internal sealed class TabBarWindow : Window
 {
     static readonly SolidColorBrush BarBrush = Brush(0xE6, Color.FromRgb(0x20, 0x20, 0x20));
     static readonly SolidColorBrush TabBrush = Brush(0xFF, Color.FromRgb(0x2E, 0x2E, 0x2E));
+    static readonly SolidColorBrush ActiveBrush = Brush(0xFF, OverlayWindow.Highlight);
     static readonly SolidColorBrush HoverBrush = Brush(0xFF, Color.FromRgb(0x3C, 0x3C, 0x3C));
     static readonly SolidColorBrush TextBrush = Brush(0xFF, Color.FromRgb(0xE8, 0xE8, 0xE8));
     static readonly SolidColorBrush DimTextBrush = Brush(0xFF, Color.FromRgb(0xA8, 0xA8, 0xA8));
 
     readonly UniformGrid strip = new() { Rows = 1 };
-    readonly SolidColorBrush activeBrush = Brush(0xFF, OverlayWindow.ReadAccentColor());
     readonly Action<nint> activate;
     readonly nint hwnd;
     IntRect bar;
@@ -94,7 +94,7 @@ internal sealed class TabBarWindow : Window
 
         var tab = new Border
         {
-            Background = active ? activeBrush : TabBrush,
+            Background = active ? ActiveBrush : TabBrush,
             CornerRadius = new CornerRadius(6, 6, 0, 0),
             Margin = new Thickness(1, 3, 1, 0),
             Child = content,

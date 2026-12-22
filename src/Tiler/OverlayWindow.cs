@@ -8,7 +8,6 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
-using Microsoft.Win32;
 using Tiler.Core;
 using static Tiler.NativeMethods;
 
@@ -22,7 +21,8 @@ namespace Tiler;
 /// </summary>
 internal sealed class OverlayWindow : Window
 {
-    static readonly Color FallbackAccent = Color.FromRgb(0x3B, 0x82, 0xF6);
+    /// <summary>Marks the dragged window's place, and the active tab. Black, seen through, comes out gray.</summary>
+    public static readonly Color Highlight = Colors.Black;
 
     /// <summary>
     /// WPF's own transparent windows are copied from the video card and back on every frame, which for a window
@@ -37,7 +37,6 @@ internal sealed class OverlayWindow : Window
     readonly Canvas canvas = new() { SnapsToDevicePixels = true, Opacity = 0 };
     readonly Rectangle dim = new() { Fill = Brush(0x59, Colors.Black) };
     readonly Dictionary<nint, Border> ghosts = [];
-    readonly Color accent = ReadAccentColor();
     readonly nint hwnd;
     readonly SubclassProc keepLayered = KeepLayered; // kept in a field so the GC doesn't collect the native callback
 
@@ -150,8 +149,8 @@ internal sealed class OverlayWindow : Window
         {
             CornerRadius = new CornerRadius(8 * u),
             BorderThickness = new Thickness((dragged ? 2 : 1) * u),
-            BorderBrush = dragged ? Brush(0xF0, accent) : Brush(0xA0, Colors.White),
-            Background = dragged ? Brush(0x70, accent) : Brush(0x30, Colors.White),
+            BorderBrush = dragged ? Brush(0xF0, Highlight) : Brush(0xA0, Colors.White),
+            Background = dragged ? Brush(0x70, Highlight) : Brush(0x30, Colors.White),
             Child = new TextBlock
             {
                 Text = WindowOps.Title(window),
@@ -272,24 +271,5 @@ internal sealed class OverlayWindow : Window
     {
         freezable.Freeze();
         return freezable;
-    }
-
-    /// <summary>
-    /// The Windows accent color, made lighter when it's too dark to stand out over the dimmed screen;
-    /// one that's black or nearly so has no hue to keep and is replaced. The registry stores it as 0xAABBGGRR.
-    /// </summary>
-    public static Color ReadAccentColor()
-    {
-        const int tooDark = 0x30, brightEnough = 0x90;
-        if (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null) is not int abgr)
-            return FallbackAccent;
-        byte r = (byte)abgr, g = (byte)(abgr >> 8), b = (byte)(abgr >> 16);
-        int brightest = Math.Max(r, Math.Max(g, b));
-        if (brightest < tooDark)
-            return FallbackAccent;
-        if (brightest >= brightEnough)
-            return Color.FromRgb(r, g, b);
-        byte Lighten(byte channel) => (byte)(channel * brightEnough / brightest);
-        return Color.FromRgb(Lighten(r), Lighten(g), Lighten(b));
     }
 }
