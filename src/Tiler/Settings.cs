@@ -31,7 +31,12 @@ internal sealed class Settings
     /// <summary>How long windows glide to their tiles; 0 moves them instantly.</summary>
     public int AnimationMs { get; set; } = 220;
 
-    /// <summary>Windows can be resized smaller than their tiles, leaving the rest of the tile empty.</summary>
+    /// <summary>
+    /// Windows can be resized smaller than their tiles, leaving the rest of the tile empty. Otherwise they fill
+    /// the screen and make room for one another. Saved under a new name since that became the usual way:
+    /// what was chosen before there was anything else to choose doesn't count.
+    /// </summary>
+    [JsonPropertyName("SmallerThanTile")]
     public bool FreeSize { get; set; }
 
     /// <summary>Look for a newer release on GitHub once a day.</summary>

@@ -11,8 +11,9 @@ Automatic window tiling for Windows 10/11 in the spirit of [komorebi](https://gi
 - **Maximized and full-screen windows** are left alone. Drag a maximized window and it is restored and placed where you drop it.
 - **Layers.** A maximized or full-screen window hides what is under it: those windows take no room and stay where they are, while windows brought forward over it (taskbar, Alt+Tab, newly opened) are tiled as if they were the only ones — a single one is centered. The layer is sticky: switching back and forth moves nothing. Minimize, close or restore the maximized window and everything is back in place.
 - **New, restored and shown windows** join the layout automatically; closed and minimized ones leave it and their neighbours close the gap.
-- **Resizing.** Drag the edge of a tile and the shared border with its neighbours moves.
-- **Windows smaller than their tile** (tray option). A window smaller than its tile is centered in it. Windows joining the layout keep their size (a window larger than its tile shrinks to fit). Shrink a window and it stays that size while its neighbours stay put; drag its edge past the tile and the shared border moves as usual; stretch it to the full tile and it fills the tile again. The size is kept when the window is dragged, minimized or moved to another monitor.
+- **Resizing.** Hold **Alt** and turn the mouse wheel anywhere over a window: it grows or shrinks and the others make room for it. Over the empty part of a title bar the wheel does it without Alt. Or drag the gap between two tiles: both sides follow the mouse, and the gap settles at a quarter, a third or a half when it comes close. Dragging the edge of a window works too.
+- **Making room.** A window that joins a row or column takes a share from all of it, not just from the window it is dropped beside; one that leaves gives its share back to all. Win+Alt+= makes the shares equal again.
+- **Windows smaller than their tile** (tray option, off by default; it replaces the wheel, the draggable gaps and making room). A window smaller than its tile is centered in it. Windows joining the layout keep their size (a window larger than its tile shrinks to fit). Shrink a window and it stays that size while its neighbours stay put; drag its edge past the tile and the shared border moves as usual; stretch it to the full tile and it fills the tile again. The size is kept when the window is dragged, minimized or moved to another monitor.
 - **Pairs of the same size** (with smaller-than-tile windows). A window joining next to another takes its size, and the two become a pair: resize one and the other follows, the border between them staying in the middle. Hold **Alt** while resizing to change just one and end the pair; Win+Alt+= pairs them again. Windows of very different sizes (one less than half the other by area) keep their own.
 - **Tabs.** Drop a window onto another tile while holding **Shift** and both share that tile, with a tab bar over it. Click a tab, use Alt+Tab or Win+Alt+] / Win+Alt+[ to switch. Drag a window anywhere else — even to an edge of its own tile — to take it out of the stack.
 - **Minimum sizes.** Tiles never get smaller than a window is willing to shrink (`WM_GETMINMAXINFO`). If there is no room beside a neighbour, the window goes above or below it, and a new window goes to another tile that has space. Windows that silently refuse to shrink are detected after the first attempt and re-placed.
@@ -55,11 +56,12 @@ A published exe checks for the latest release once a day and offers the update i
 
 ## How it works
 
-- `src/Tiler.Core` — logic with no Win32 dependencies: `Workspace` is the split tree of one monitor (add a window at a point, move, remove, resize, stacks, pairs, hidden windows), `DropZones` computes the drop targets, `Navigation` finds neighbours, `SavedLayout` is what gets saved. Covered by xUnit tests in `tests/Tiler.Core.Tests`.
+- `src/Tiler.Core` — logic with no Win32 dependencies: `Workspace` is the split tree of one monitor (add a window at a point, move, remove, resize, grow, drag a gap, stacks, pairs, hidden windows), `DropZones` computes the drop targets, `Navigation` finds neighbours, `SavedLayout` is what gets saved. Covered by xUnit tests in `tests/Tiler.Core.Tests`.
 - `src/Tiler` — WPF tray application (.NET 10):
   - `TilerController` — `SetWinEventHook` hooks (drag, show/hide, minimize, location change, foreground), one `Workspace` per monitor and virtual desktop, layers;
-  - `OverlayWindow` — transparent overlay that draws the layout ghosts; `TabBarWindow` — the tabs over a stack;
-  - `Animator` — smooth window movement, one thread per window and one `SetWindowPos` per frame;
+  - `OverlayWindow` — transparent overlay that draws the layout ghosts; `TabBarWindow` — the tabs over a stack; `BorderWindow` — a gap between tiles, to drag;
+  - `MouseWheel` — a low-level mouse hook on its own thread that takes the wheel for resizing;
+  - `Animator` — smooth window movement, one thread per window and one `SetWindowPos` per frame, also while a gap is dragged;
   - `WindowOps` — decides which windows to tile and corrects for the invisible frame (`DWMWA_EXTENDED_FRAME_BOUNDS`);
   - `LayoutMemory`, `Hotkeys`, `VirtualDesktops`, `SnapGuard`, `Autostart`, `Updater` — the saved layout, hotkeys, virtual desktops, Snap, start at logon and updates.
 

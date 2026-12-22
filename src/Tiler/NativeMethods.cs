@@ -34,12 +34,14 @@ internal static class NativeMethods
     public const long WS_EX_LAYERED = 0x00080000L;
     public const long WS_EX_NOACTIVATE = 0x08000000L;
 
+    public const uint GW_HWNDPREV = 3;
     public const uint GW_OWNER = 4;
     public const uint GA_ROOT = 2;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     public const int DWMWA_CLOAKED = 14;
 
+    public const nint HWND_TOP = 0;
     public static readonly nint HWND_TOPMOST = -1;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
@@ -52,6 +54,11 @@ internal static class NativeMethods
     public const int WM_WINDOWPOSCHANGING = 0x0046;
     public const int WM_GETMINMAXINFO = 0x0024;
     public const int WM_GETICON = 0x007F;
+    public const int WM_NCHITTEST = 0x0084;
+    public const int WM_MOUSEWHEEL = 0x020A;
+    public const nint HTCAPTION = 2;
+    public const int WH_MOUSE_LL = 14;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
     public const nint ICON_SMALL2 = 2;
     public const int GCLP_HICONSM = -34;
     public const int MA_NOACTIVATE = 3;
@@ -81,10 +88,14 @@ internal static class NativeMethods
     public const uint SPIF_UPDATEINIFILE = 0x01;
     public const uint SPIF_SENDCHANGE = 0x02;
 
+    public const int VK_LBUTTON = 0x01;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
     public const int VK_ESCAPE = 0x1B;
+
+    /// <summary>A key code no keyboard has and no program uses.</summary>
+    public const byte VK_NONE = 0xE8;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
@@ -128,6 +139,36 @@ internal static class NativeMethods
 
     public delegate void WinEventDelegate(nint hWinEventHook, uint eventType, nint hwnd, int idObject, int idChild, uint idEventThread, uint dwmsEventTime);
     public delegate bool EnumWindowsProc(nint hwnd, nint lParam);
+    public delegate nint HookProc(int code, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public int mouseData;
+        public uint flags;
+        public uint time;
+        public nuint extraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint SetWindowsHookExW(int hook, HookProc callback, nint module, uint threadId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport("user32.dll")]
+    public static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern nint GetModuleHandleW(string? name);
+
+    [DllImport("user32.dll")]
+    public static extern nint WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, nuint extraInfo);
 
     [DllImport("user32.dll")]
     public static extern nint SetWinEventHook(uint eventMin, uint eventMax, nint hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);

@@ -29,11 +29,19 @@ internal sealed class TilerController : IDisposable
     /// <summary>A press on the title bar that moves the mouse less than this is a click, not a drag.</summary>
     const int DragThreshold = 8;
 
+    /// <summary>How much bigger one notch of the mouse wheel makes a window compared to the others.</summary>
+    const double WheelStep = 1.12;
+
+    /// <summary>A gap dragged this close to an even share settles there; before scaling to the monitor's DPI.</summary>
+    const int BorderMagnetDips = 12;
+
     readonly Settings settings;
     readonly Animator animator = new();
     readonly HotkeyManager hotkeys = new();
     readonly List<TabBarWindow> tabBars = [];
+    readonly List<BorderWindow> borders = [];
     readonly OverlayWindow overlay = new();
+    readonly MouseWheel wheel;
     readonly DispatcherTimer dragTimer;
     readonly WinEvents winEvents;
     // A layout per monitor and virtual desktop; the ones of the desktops not shown wait until they are.
@@ -50,6 +58,7 @@ internal sealed class TilerController : IDisposable
     bool sessionEnding;
     bool arrangeScheduled;
     bool tabsScheduled;
+    bool bordersScheduled;
     bool desktopCheckScheduled;
     bool layersScheduled;
     // Windows last seen maximized or fullscreen: only a change of that makes a move matter for the layers.
@@ -85,6 +94,7 @@ internal sealed class TilerController : IDisposable
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ], OnWinEvent);
+        wheel = new MouseWheel(OnWheel);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -113,6 +123,7 @@ internal sealed class TilerController : IDisposable
                 overlay.HidePreview();
                 foreach (var bar in tabBars)
                     bar.HideBar();
+                UpdateBorders();
             }
             else
             {
@@ -157,6 +168,7 @@ internal sealed class TilerController : IDisposable
         covers.Clear();
         ScheduleLayers();
         ScheduleTabs();
+        ScheduleBorders();
     }
 
     public void SetGap(int gap)
@@ -178,6 +190,7 @@ internal sealed class TilerController : IDisposable
         foreach (var monitor in monitors.Values)
         {
             monitor.Layout.FreeSizes = enabled ? freeSizes : null;
+            monitor.Layout.MakeRoom = !enabled;
             MarkDirty(monitor);
         }
     }
@@ -372,6 +385,127 @@ internal sealed class TilerController : IDisposable
         }
     }
 
+    void ScheduleBorders()
+    {
+        if (bordersScheduled)
+            return;
+        bordersScheduled = true;
+        overlay.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            bordersScheduled = false;
+            UpdateBorders();
+        });
+    }
+
+    /// <summary>
+    /// Puts something to take hold of into every gap between tiles, and tells the wheel which windows it can resize.
+    /// Neither works while windows can be smaller than their tiles: the gaps one sees then aren't the ones between tiles.
+    /// </summary>
+    void UpdateBorders()
+    {
+        var gaps = new List<TileBorder>();
+        var resizable = new HashSet<nint>();
+        if (!paused && !settings.FreeSize)
+        {
+            foreach (var monitor in Shown())
+            {
+                var between = monitor.Layout.Borders();
+                if (between.Count == 0)
+                    continue;
+                gaps.AddRange(between);
+                resizable.UnionWith(monitor.Layout.Arrange(frontOnly: true).Keys);
+            }
+        }
+        wheel.Windows = resizable;
+        PlaceBorders(gaps);
+        RaiseBorders(resizable);
+    }
+
+    void PlaceBorders(List<TileBorder> gaps)
+    {
+        // A gap keeps its window for as long as it's there: it may be the one being dragged.
+        var free = borders.Where(b => b.Border is not { } old || !gaps.Any(old.IsSameAs)).ToList();
+        foreach (var gap in gaps)
+        {
+            var window = borders.FirstOrDefault(b => b.Border?.IsSameAs(gap) == true);
+            if (window == null && free.Count > 0)
+            {
+                window = free[^1];
+                free.RemoveAt(free.Count - 1);
+            }
+            if (window == null)
+            {
+                window = new BorderWindow(OnBorderDragged, OnBorderDropped);
+                borders.Add(window);
+            }
+            window.Show(gap);
+        }
+        foreach (var window in free)
+            window.HideBorder();
+    }
+
+    /// <summary>
+    /// Right above the tiled window in front: the edges of windows reach into the gaps, unseen,
+    /// but whatever floats over the tiles stays over the gaps too.
+    /// </summary>
+    void RaiseBorders(HashSet<nint> tiled)
+    {
+        var shown = borders.Where(b => b.Border != null).Select(b => b.Handle).ToList();
+        if (shown.Count == 0)
+            return;
+        nint front = 0;
+        int above = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            if (tiled.Contains(hwnd))
+                front = hwnd;
+            else if (shown.Contains(hwnd))
+                above++;
+            return front == 0;
+        }, 0);
+        if (front == 0 || above == shown.Count)
+            return;
+        nint after = GetWindow(front, GW_HWNDPREV);
+        while (shown.Contains(after))
+            after = GetWindow(after, GW_HWNDPREV);
+        // Below an always-on-top window it would become one itself.
+        if (after != 0 && (GetWindowLong(after, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+            after = HWND_TOP;
+        foreach (var hwnd in shown)
+            SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    }
+
+    void OnBorderDragged(TileBorder border, int position)
+    {
+        foreach (var monitor in Shown())
+        {
+            int magnet = (int)Math.Round(BorderMagnetDips * WindowOps.Scale(WindowOps.MonitorAt(WindowOps.Center(monitor.WorkArea))));
+            if (!monitor.Layout.MoveBorder(border, position, magnet))
+                continue;
+            animator.Follow(monitor.Layout.Arrange());
+            PlaceBorders(Shown().SelectMany(m => m.Layout.Borders()).ToList());
+            if (monitor.Layout.Stacks().Any())
+                UpdateTabs();
+            return;
+        }
+    }
+
+    /// <summary>The windows are there already, but one may have refused to get as small as it should.</summary>
+    void OnBorderDropped(TileBorder border)
+    {
+        foreach (var monitor in Shown())
+        {
+            if (monitor.Layout.Borders().Any(border.IsSameAs))
+                MarkDirty(monitor);
+        }
+    }
+
+    void OnWheel(nint window, double notches)
+    {
+        if (!paused && !settings.FreeSize && Owner(window) is { } monitor && monitor.Layout.Grow(window, Math.Pow(WheelStep, notches)))
+            MarkDirty(monitor);
+    }
+
     /// <summary>Activates the window next to the active one; from a window that isn't tiled, the one next to it on screen.</summary>
     void Focus(Direction direction)
     {
@@ -451,8 +585,11 @@ internal sealed class TilerController : IDisposable
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
         hotkeys.Dispose();
+        wheel.Dispose();
         foreach (var bar in tabBars)
             bar.Close();
+        foreach (var border in borders)
+            border.Close();
         winEvents.Dispose();
         dragTimer.Stop();
         overlay.Close();
@@ -471,6 +608,8 @@ internal sealed class TilerController : IDisposable
                     // A tab brought forward some other way, from the taskbar or Alt+Tab, say.
                     if (Owner(hwnd) is { } owner && owner.Layout.Activate(hwnd))
                         ScheduleTabs();
+                    // A window that comes forward comes over the gaps next to it.
+                    ScheduleBorders();
                     ScheduleDesktopCheck();
                     break;
                 case EVENT_OBJECT_NAMECHANGE:
@@ -555,6 +694,7 @@ internal sealed class TilerController : IDisposable
         if (desktop != owner.Desktop)
             MoveToDesktop(hwnd, owner, desktop);
         ScheduleTabs();
+        ScheduleBorders();
     }
 
     void MoveToDesktop(nint hwnd, Monitor owner, Guid desktop)
@@ -976,6 +1116,7 @@ internal sealed class TilerController : IDisposable
             {
                 MinSize = MinSizeOf,
                 FreeSizes = settings.FreeSize ? freeSizes : null,
+                MakeRoom = !settings.FreeSize,
                 TabBarHeight = (int)Math.Round(TabBarDips * WindowOps.Scale(handle)),
             });
             monitors[key] = monitor;
@@ -1051,6 +1192,7 @@ internal sealed class TilerController : IDisposable
         dirty.Clear();
         animator.Animate(targets);
         UpdateTabs();
+        UpdateBorders();
         saveTimer.Stop();
         saveTimer.Start();
     }

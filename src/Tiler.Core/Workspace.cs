@@ -1,5 +1,14 @@
 namespace Tiler.Core;
 
+/// <summary>The gap between the two halves of a split, to drag. Which split it is, only the workspace knows.</summary>
+/// <param name="Kind">Columns: the gap is upright and moves left and right.</param>
+public sealed record TileBorder(IntRect Gap, SplitKind Kind)
+{
+    internal SplitNode Split { get; init; } = null!;
+
+    public bool IsSameAs(TileBorder other) => Split == other.Split;
+}
+
 /// <summary>The tab bar over a stacked tile.</summary>
 public sealed record Tabs(IntRect Bar, IReadOnlyList<nint> Windows, nint Active);
 
@@ -35,6 +44,12 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// </summary>
     public Dictionary<nint, FreeSize>? FreeSizes { get; set; }
 
+    /// <summary>
+    /// The windows of a row or column make room for one another: one that joins it takes a share from all of them,
+    /// not just from the one it's put beside, and one that leaves gives its share back to all.
+    /// </summary>
+    public bool MakeRoom { get; set; }
+
     /// <summary>Room taken from the top of a stacked tile for its tab bar.</summary>
     public int TabBarHeight { get; set; }
 
@@ -55,6 +70,7 @@ public sealed class Workspace(IntRect bounds, int gap)
         root = root?.Clone(),
         MinSize = MinSize,
         FreeSizes = FreeSizes,
+        MakeRoom = MakeRoom,
         TabBarHeight = TabBarHeight,
         Hidden = [.. Hidden],
     };
@@ -590,6 +606,131 @@ public sealed class Workspace(IntRect bounds, int gap)
     {
         var (kind, leafFirst) = DropZones.Describe(zone);
         InsertBeside(target, leaf, kind, leafFirst, DefaultRatio);
+        // The two would share what the target had; as big as the target was, together they need twice that.
+        if (MakeRoom)
+            ScaleInRow(leaf.Parent!, kind, 2);
+    }
+
+    /// <summary>
+    /// Makes a node of a row or column <paramref name="factor"/> times as big compared to the rest of it. The row is
+    /// made of nested splits of one kind, and each is told how much more its half needs.
+    /// </summary>
+    static void ScaleInRow(LayoutNode node, SplitKind kind, double factor)
+    {
+        LayoutNode child = node;
+        for (var split = node.Parent; split != null && split.Kind == kind; child = split, split = split.Parent)
+            factor = Scale(split, child, split.Ratio, factor);
+    }
+
+    /// <summary>Makes one half of a split <paramref name="factor"/> times as big compared to the other.</summary>
+    /// <param name="ratio">The share of the first half to start from.</param>
+    /// <returns>How much more the two then need together.</returns>
+    static double Scale(SplitNode split, LayoutNode half, double ratio, double factor)
+    {
+        bool first = half == split.First;
+        double own = first ? ratio : 1 - ratio;
+        double total = own * factor + (1 - own);
+        double share = own * factor / total;
+        split.Ratio = Math.Clamp(first ? share : 1 - share, MinRatio, 1 - MinRatio);
+        return total;
+    }
+
+    /// <summary>
+    /// Makes a window <paramref name="factor"/> times as big compared to the others, which make room for it or take
+    /// what it leaves. The same factor turned over puts everything back. False when there's no room to give or take.
+    /// </summary>
+    public bool Grow(nint window, double factor)
+    {
+        var rects = ArrangeNodes();
+        if (Find(window) is not { } leaf || !rects.TryGetValue(leaf, out var before))
+            return false;
+
+        var old = new List<(SplitNode Split, double Ratio)>();
+        double columns = factor, rows = factor;
+        LayoutNode child = leaf;
+        for (var split = leaf.Parent; split != null; child = split, split = split.Parent)
+        {
+            if (IsHidden(child == split.First ? split.Second : split.First))
+                continue;
+            old.Add((split, split.Ratio));
+            double ratio = ActualRatio(split, rects);
+            // Across a split only one half asks for more, so half as much is passed on; as a power, it can be undone exactly.
+            if (split.Kind == SplitKind.Columns)
+                (columns, rows) = (Scale(split, child, ratio, columns), Math.Sqrt(rows));
+            else
+                (columns, rows) = (Math.Sqrt(columns), Scale(split, child, ratio, rows));
+        }
+
+        var after = ArrangeNodes()[leaf];
+        long change = (long)after.Width * after.Height - (long)before.Width * before.Height;
+        if (factor > 1 ? change > 0 : change < 0)
+            return true;
+        foreach (var (split, ratio) in old)
+            split.Ratio = ratio;
+        return false;
+    }
+
+    /// <summary>
+    /// The share the first half really has. It differs from the ratio when a minimum size got in the way,
+    /// and going on from the ratio would then do nothing one can see for a while.
+    /// </summary>
+    double ActualRatio(SplitNode split, Dictionary<LayoutNode, IntRect> rects)
+    {
+        var (area, first) = (rects[split], rects[split.First]);
+        var (total, size) = split.Kind == SplitKind.Columns ? (area.Width - Gap, first.Width) : (area.Height - Gap, first.Height);
+        return total <= 0 || Math.Abs(split.Ratio * total - size) <= 1 ? split.Ratio : size / (double)total;
+    }
+
+    /// <summary>The gaps between the tiles one can see.</summary>
+    public List<TileBorder> Borders()
+    {
+        var rects = ArrangeNodes();
+        var borders = new List<TileBorder>();
+        foreach (var (node, area) in rects)
+        {
+            if (node is not SplitNode split || !rects.TryGetValue(split.First, out var first) || !rects.TryGetValue(split.Second, out var second))
+                continue;
+            var gap = split.Kind == SplitKind.Columns
+                ? area with { Left = first.Right, Right = second.Left }
+                : area with { Top = first.Bottom, Bottom = second.Top };
+            borders.Add(new TileBorder(gap, split.Kind) { Split = split });
+        }
+        return borders;
+    }
+
+    /// <summary>
+    /// Drags a gap so that it starts at <paramref name="position"/>; both sides follow, down to their minimum sizes.
+    /// Close to a quarter, a third or a half it settles there.
+    /// </summary>
+    /// <param name="magnet">How close, in pixels.</param>
+    public bool MoveBorder(TileBorder border, int position, int magnet = 0)
+    {
+        var split = border.Split;
+        var rects = ArrangeNodes();
+        if (!rects.TryGetValue(split, out var area) || !rects.ContainsKey(split.First) || !rects.ContainsKey(split.Second))
+            return false;
+        var (firstMin, secondMin) = (MinSizeOf(split.First, []), MinSizeOf(split.Second, []));
+        bool columns = split.Kind == SplitKind.Columns;
+        int available = (columns ? area.Width : area.Height) - Gap;
+        if (available <= 0)
+            return false;
+
+        double size = position - (columns ? area.Left : area.Top);
+        foreach (double share in (double[])[1 / 4.0, 1 / 3.0, 1 / 2.0, 2 / 3.0, 3 / 4.0])
+        {
+            if (Math.Abs(size - share * available) <= magnet)
+            {
+                size = share * available;
+                break;
+            }
+        }
+        double min = columns ? firstMin.Width : firstMin.Height, max = available - (columns ? secondMin.Width : secondMin.Height);
+        if (min > max)
+            return false;
+        double ratio = Math.Clamp(Math.Clamp(size, min, max) / available, MinRatio, 1 - MinRatio);
+        bool changed = ratio != split.Ratio;
+        split.Ratio = ratio;
+        return changed;
     }
 
     /// <param name="ratio">Share of the first half of the new split.</param>
@@ -623,6 +764,7 @@ public sealed class Workspace(IntRect bounds, int gap)
         }
 
         var sibling = parent.First == leaf ? parent.Second : parent.First;
+        double share = parent.First == leaf ? 1 - parent.Ratio : parent.Ratio;
         if (parent.Parent is { } grandparent)
         {
             grandparent.ReplaceChild(parent, sibling);
@@ -632,6 +774,8 @@ public sealed class Workspace(IntRect bounds, int gap)
             root = sibling;
             sibling.Parent = null;
         }
+        if (MakeRoom)
+            ScaleInRow(sibling, parent.Kind, share);
     }
 
     /// <summary>The side of <paramref name="tile"/> facing the point; the centre falls back to the longer axis.</summary>

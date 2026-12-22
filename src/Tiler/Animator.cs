@@ -19,7 +19,7 @@ internal sealed class Animator
     // Apps that change DPI or enforce a minimum size adjust themselves right after a move; check once more after that.
     static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(150);
 
-    readonly Dictionary<nint, Motion> motions = []; // UI thread only
+    readonly Dictionary<nint, IMotion> motions = []; // UI thread only
     readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
 
     public int DurationMs { get; set; }
@@ -42,7 +42,8 @@ internal sealed class Animator
             if (motions.Remove(hwnd, out var running) && !running.Finished)
             {
                 running.Cancel();
-                from = running.Current;
+                // One that followed the mouse may not have got where it was sent: look where it really is.
+                from = running is Follower ? null : running.Current;
             }
             from ??= WindowOps.VisualRect(hwnd);
             if (from is not { } start || start == to)
@@ -62,6 +63,30 @@ internal sealed class Animator
         }
     }
 
+    /// <summary>
+    /// Keeps windows at rectangles that change with every movement of the mouse. Each goes straight to the latest
+    /// one as fast as its app can take it; a slow app skips some rather than falling behind.
+    /// </summary>
+    public void Follow(IReadOnlyDictionary<nint, IntRect> targets)
+    {
+        foreach (var (hwnd, to) in targets)
+        {
+            if (!IsWindow(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd))
+                continue;
+            if (motions.TryGetValue(hwnd, out var running))
+            {
+                if (running is Follower follower && follower.TryRetarget(to))
+                    continue;
+                running.Cancel();
+            }
+            if (WindowOps.VisualRect(hwnd) is not { } start)
+                continue;
+            var next = new Follower(hwnd, start, to);
+            motions[hwnd] = next;
+            next.Start();
+        }
+    }
+
     /// <summary>Stops animating the window, e.g. because the user grabbed it.</summary>
     public void Cancel(nint hwnd)
     {
@@ -69,8 +94,104 @@ internal sealed class Animator
             motion.Cancel();
     }
 
+    interface IMotion
+    {
+        IntRect Current { get; }
+        bool Finished { get; }
+        void Cancel();
+    }
+
+    sealed class Follower(nint hwnd, IntRect start, IntRect to) : IMotion
+    {
+        /// <summary>With no new target for this long the thread ends.</summary>
+        static readonly TimeSpan Patience = TimeSpan.FromMilliseconds(500);
+
+        readonly object sync = new();
+        IntRect current = start;
+        IntRect target = to;
+        bool finished;
+
+        public IntRect Current
+        {
+            get
+            {
+                lock (sync)
+                    return current;
+            }
+        }
+
+        public bool Finished
+        {
+            get
+            {
+                lock (sync)
+                    return finished;
+            }
+        }
+
+        public void Cancel()
+        {
+            lock (sync)
+            {
+                finished = true;
+                Monitor.Pulse(sync);
+            }
+        }
+
+        /// <summary>False when it has stopped following.</summary>
+        public bool TryRetarget(IntRect to)
+        {
+            lock (sync)
+            {
+                if (finished)
+                    return false;
+                target = to;
+                Monitor.Pulse(sync);
+                return true;
+            }
+        }
+
+        public void Start() => Task.Factory.StartNew(Run, TaskCreationOptions.LongRunning);
+
+        void Run()
+        {
+            try
+            {
+                var frame = WindowOps.FrameOf(hwnd);
+                while (true)
+                {
+                    IntRect to;
+                    lock (sync)
+                    {
+                        if (!finished && target == current)
+                            Monitor.Wait(sync, Patience);
+                        if (finished || target == current)
+                            return;
+                        to = target;
+                    }
+                    if (!IsWindow(hwnd) || IsHungAppWindow(hwnd))
+                        return;
+                    WindowOps.MoveVisual(hwnd, to, frame, async: false);
+                    lock (sync)
+                        current = to;
+                    if (DwmFlush() != 0)
+                        Thread.Sleep(8);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Error($"Following with 0x{hwnd:X}", e);
+            }
+            finally
+            {
+                lock (sync)
+                    finished = true;
+            }
+        }
+    }
+
     /// <param name="refused">Called from the animation thread with the tile and actual size when the window won't shrink to fit.</param>
-    sealed class Motion(nint hwnd, IntRect start, IntRect to, int durationMs, Action<IntSize, IntSize> refused)
+    sealed class Motion(nint hwnd, IntRect start, IntRect to, int durationMs, Action<IntSize, IntSize> refused) : IMotion
     {
         readonly CancellationTokenSource cancel = new();
         readonly object sync = new();
