@@ -72,6 +72,12 @@ internal static class NativeMethods
     public static readonly nint HWND_MESSAGE = -3;
     public const uint SPI_GETWINARRANGING = 0x0082;
     public const uint SPI_SETWINARRANGING = 0x0083;
+    public const uint SPI_GETDRAGFROMMAXIMIZE = 0x008C;
+    public const uint SPI_SETDRAGFROMMAXIMIZE = 0x008D;
+    public const uint SPI_GETSNAPSIZING = 0x008E;
+    public const uint SPI_SETSNAPSIZING = 0x008F;
+    public const uint SPI_GETDOCKMOVING = 0x0090;
+    public const uint SPI_SETDOCKMOVING = 0x0091;
     public const uint SPIF_UPDATEINIFILE = 0x01;
     public const uint SPIF_SENDCHANGE = 0x02;
 
@@ -157,6 +163,11 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsZoomed(nint hwnd);
+
+    /// <summary>Since Windows 10 1903.</summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowArranged(nint hwnd);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern nint GetWindowLongPtr64(nint hwnd, int index);
@@ -253,7 +264,7 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint winIni);
 
-    /// <summary>For the SPI_SET actions that take their value in pvParam itself rather than behind a pointer.</summary>
+    /// <summary>For the SPI_SET actions, which take their value directly rather than behind a pointer.</summary>
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SystemParametersInfoW(uint action, uint param, nint value, uint winIni);

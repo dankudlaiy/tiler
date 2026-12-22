@@ -13,7 +13,7 @@ namespace Tiler;
 /// <summary>
 /// Keeps every ordinary window tiled, one <see cref="Workspace"/> per monitor, and re-tiles
 /// when windows are dragged, opened, closed, minimized, maximized or restored.
-/// Everything runs on the UI thread: out-of-context WinEvents are delivered through its message loop.
+/// Everything runs on the UI thread: <see cref="WinEvents"/> passes on to it what happens to windows.
 /// </summary>
 internal sealed class TilerController : IDisposable
 {
@@ -35,8 +35,7 @@ internal sealed class TilerController : IDisposable
     readonly List<TabBarWindow> tabBars = [];
     readonly OverlayWindow overlay = new();
     readonly DispatcherTimer dragTimer;
-    readonly WinEventDelegate winEventProc; // kept in a field so the GC doesn't collect the native callback
-    readonly List<nint> hooks = [];
+    readonly WinEvents winEvents;
     // A layout per monitor and virtual desktop; the ones of the desktops not shown wait until they are.
     readonly Dictionary<(nint Handle, Guid Desktop), Monitor> monitors = [];
     readonly HashSet<nint> floating = [];
@@ -55,6 +54,8 @@ internal sealed class TilerController : IDisposable
     bool layersScheduled;
     // Windows last seen maximized or fullscreen: only a change of that makes a move matter for the layers.
     readonly HashSet<nint> covers = [];
+    // Tiled windows snapped by Windows and on their way back to their tiles.
+    readonly HashSet<nint> arranged = [];
     bool paused;
     DragSession? drag;
     HotkeysWindow? hotkeysWindow;
@@ -75,13 +76,15 @@ internal sealed class TilerController : IDisposable
             SaveLayout();
         };
 
-        winEventProc = OnWinEvent;
-        Hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
-        Hook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND);
-        Hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND);
-        Hook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE);
-        Hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE);
-        Hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED);
+        winEvents = new WinEvents(
+        [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ], OnWinEvent);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -450,27 +453,16 @@ internal sealed class TilerController : IDisposable
         hotkeys.Dispose();
         foreach (var bar in tabBars)
             bar.Close();
-        foreach (var hook in hooks)
-            UnhookWinEvent(hook);
-        hooks.Clear();
+        winEvents.Dispose();
         dragTimer.Stop();
         overlay.Close();
     }
 
-    void Hook(uint min, uint max)
+    void OnWinEvent(uint type, nint hwnd)
     {
-        var hook = SetWinEventHook(min, max, 0, winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (hook == 0)
-            Log.Error($"SetWinEventHook 0x{min:X} failed");
-        else
-            hooks.Add(hook);
-    }
-
-    void OnWinEvent(nint hook, uint type, nint hwnd, int idObject, int idChild, uint thread, uint time)
-    {
-        if (paused || hwnd == 0 || idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
+        if (paused)
             return;
-        // An exception escaping into native code would take the whole process down.
+        // One window that goes wrong mustn't cost the events of the others.
         try
         {
             switch (type)
@@ -495,6 +487,7 @@ internal sealed class TilerController : IDisposable
                     floating.Remove(hwnd);
                     minSizes.Remove(hwnd);
                     freeSizes.Remove(hwnd);
+                    arranged.Remove(hwnd);
                     Untile(hwnd);
                     WindowOps.Forget(hwnd);
                     break;
@@ -607,16 +600,32 @@ internal sealed class TilerController : IDisposable
         if (drag?.Window == hwnd || GetAncestor(hwnd, GA_ROOT) != hwnd)
             return;
         // Windows of the desktops not shown count: Tiler moves them too when their layout changes.
-        if (Owner(hwnd) != null)
+        if (Owner(hwnd) is { } owner)
         {
             if (!WindowOps.IsTileable(hwnd, otherDesktops: true))
                 Untile(hwnd);
+            else if (settings.DisableSnap)
+                UndoSnap(hwnd, owner);
         }
         else if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true))
         {
             Log.Info($"Tiling {WindowOps.Describe(hwnd)}");
             Tile(hwnd, null);
         }
+    }
+
+    /// <summary>
+    /// Win+arrows still snap windows; a tiled one goes back into its tile. Windows calls it snapped even there,
+    /// so what tells the next snap from this one is that the window had made it back in between.
+    /// </summary>
+    void UndoSnap(nint hwnd, Monitor owner)
+    {
+        if (!WindowOps.IsArranged(hwnd))
+            arranged.Remove(hwnd);
+        else if (owner.Layout.Arrange().TryGetValue(hwnd, out var tile) && WindowOps.VisualRect(hwnd) == tile)
+            arranged.Remove(hwnd);
+        else if (arranged.Add(hwnd))
+            MarkDirty(owner);
     }
 
     void BeginDrag(nint hwnd)

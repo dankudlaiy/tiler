@@ -162,8 +162,14 @@ internal static class WindowOps
         if (ignoredApps && IgnoredApps.Count > 0 && ExeName(hwnd) is { } exe && IgnoredApps.Contains(exe))
             return false;
 
-        return VisualRect(hwnd) is { IsEmpty: false } rect && !CoversMonitor(hwnd, rect);
+        // On a monitor without a taskbar a maximized window covers all of it, but it isn't fullscreen.
+        return VisualRect(hwnd) is { IsEmpty: false } rect && (IsZoomed(hwnd) || !CoversMonitor(hwnd, rect));
     }
+
+    static readonly bool CanTellArranged = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362);
+
+    /// <summary>Snapped by Windows to a part of the screen, with Win+arrows, say. Always false before Windows 10 1903.</summary>
+    public static bool IsArranged(nint hwnd) => CanTellArranged && IsWindowArranged(hwnd);
 
     /// <summary>
     /// A window that hides everything under it on its monitor: maximized or fullscreen, shown and opaque.

@@ -28,7 +28,9 @@ Not tiled: dialogs, always-on-top windows (picture-in-picture etc.), non-resizab
 Tray menu: pause, re-tile, gap size, smaller-than-tile windows, animation speed, exclusions, hotkeys, floating and tab modifier keys, Snap, start at logon, updates, open log folder.
 The interface is in Russian. Settings and the log live in `%AppData%\Tiler`.
 
-Windows' built-in Snap interferes with the tiling, so Tiler turns it off while it runs and back on when it exits; untick *Выключать Snap Windows* in the tray to keep it.
+Windows' built-in Snap interferes with the tiling, so while Tiler runs it keeps only one part of it: dragging a maximized window by its title bar restores it. Snapping to screen edges is off, and a tiled window snapped with Win+arrows goes back to its tile. Everything is put back as it was when Tiler exits; untick *Выключать Snap Windows* in the tray to keep Snap whole.
+
+The snap layouts of Windows 11 (over the maximize button and at the top of the screen) belong to Explorer and stay on; turn them off in Settings → System → Multitasking → Snap windows.
 
 ## Running
 

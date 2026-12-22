@@ -37,10 +37,13 @@ internal sealed class Settings
     /// <summary>Look for a newer release on GitHub once a day.</summary>
     public bool CheckUpdates { get; set; } = true;
 
-    /// <summary>Keep Windows Snap off while Tiler runs.</summary>
+    /// <summary>Keep Windows Snap off while Tiler runs, except for dragging a window out of maximized.</summary>
     public bool DisableSnap { get; set; } = true;
 
-    /// <summary>Tiler turned Snap off and still has to turn it back on.</summary>
+    /// <summary>How Snap was before Tiler changed it, to put back; null when there's nothing to put back.</summary>
+    public SnapParts? SnapBefore { get; set; }
+
+    /// <summary>Only from older versions, which turned Snap off whole: it still has to be turned back on.</summary>
     public bool SnapWasOn { get; set; }
 
     /// <summary>Programs whose windows are never tiled, by exe file name.</summary>

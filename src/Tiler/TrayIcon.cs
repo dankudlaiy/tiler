@@ -61,7 +61,7 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add("Горячие клавиши…", null, (_, _) => controller.EditHotkeys());
         if (snap != null)
         {
-            var snapItem = new ToolStripMenuItem("Выключать Snap Windows") { CheckOnClick = true, Checked = snap.Enabled };
+            var snapItem = new ToolStripMenuItem("Выключать Snap Windows (кроме вытягивания из полного экрана)") { CheckOnClick = true, Checked = snap.Enabled };
             snapItem.Click += (_, _) => snap.Enabled = snapItem.Checked;
             menu.Items.Add(snapItem);
         }
