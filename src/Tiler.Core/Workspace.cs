@@ -14,6 +14,12 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// <summary>Resizing never squeezes a tile below this share of its split.</summary>
     public const double MinRatio = 0.1;
 
+    /// <summary>
+    /// A window that comes by itself doesn't split a tile into halves narrower or lower than this share
+    /// of the workspace while there's a roomier tile.
+    /// </summary>
+    const double RoomyShare = 1 / 6.0;
+
     LayoutNode? root;
 
     public IntRect Bounds { get; set; } = bounds;
@@ -57,7 +63,8 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// Adds a window. With a point, the tile nearest to it is split on the side the point is on;
     /// without one, the largest tile is split along its longer side.
     /// When that split can't fit the minimum sizes, the perpendicular split of the same tile is tried,
-    /// and unless <paramref name="keepTarget"/> is set, the other tiles too, largest first.
+    /// and unless <paramref name="keepTarget"/> is set, the other tiles too, largest first;
+    /// then a split that leaves only a strip gives way to a roomier one as well.
     /// </summary>
     /// <param name="keepTarget">The user dropped the window on this tile: never move it to another one.</param>
     public void Add(nint window, IntPoint? point = null, bool keepTarget = false)
@@ -73,20 +80,26 @@ public sealed class Workspace(IntRect bounds, int gap)
 
         // With every window hidden there's nothing to see; it goes where it would go among them.
         var tiles = ArrangeLeaves() is { Count: > 0 } visible ? visible : ArrangeLeaves(includeHidden: true);
-        var candidates = new List<(nint Target, DropZone Zone)>();
+        var nearest = new List<(nint Target, DropZone Zone)>();
+        var largest = new List<(nint Target, DropZone Zone)>();
         if (point is { } p)
         {
             var target = Nearest(tiles, p);
-            AddWithRotation(candidates, target.Active, EdgeToward(tiles[target], p));
+            AddWithRotation(nearest, target.Active, EdgeToward(tiles[target], p));
         }
         if (point == null || !keepTarget)
         {
             foreach (var (tile, rect) in tiles.OrderByDescending(t => (long)t.Value.Width * t.Value.Height))
-                AddWithRotation(candidates, tile.Active, rect.Width >= rect.Height ? DropZone.Right : DropZone.Bottom);
+                AddWithRotation(largest, tile.Active, rect.Width >= rect.Height ? DropZone.Right : DropZone.Bottom);
         }
 
-        var (targetWindow, zone) = FirstThatFits(candidates, (ws, t, z) => ws.InsertBeside(ws.Find(t)!, new WindowNode(window), z));
-        InsertBeside(Find(targetWindow)!, new WindowNode(window), zone);
+        void Place(Workspace ws, nint t, DropZone z) => ws.InsertBeside(ws.Find(t)!, new WindowNode(window), z);
+        // Cramped everywhere: rather the largest tile than the nearest, or windows opened one after another
+        // in the same spot would halve the same tile until nothing is left of it.
+        var (targetWindow, zone) = largest.Count == 0
+            ? FirstThatFits(nearest, Place)
+            : FirstRoomy([.. nearest, .. largest], window, Place) ?? FirstThatFits(largest, Place);
+        Place(this, targetWindow, zone);
     }
 
     /// <summary>
@@ -307,6 +320,22 @@ public sealed class Workspace(IntRect bounds, int gap)
             DropZone.Right => DropZone.Bottom,
             _ => DropZone.Right,
         }));
+    }
+
+    /// <summary>The first placement that fits and leaves neither the window nor the tile it split a mere strip; null when none does.</summary>
+    (nint Target, DropZone Zone)? FirstRoomy(List<(nint Target, DropZone Zone)> candidates, nint window, Action<Workspace, nint, DropZone> place)
+    {
+        foreach (var candidate in candidates)
+        {
+            var trial = Clone();
+            place(trial, candidate.Target, candidate.Zone);
+            bool roomy = trial.ArrangeLeaves()
+                .Where(tile => tile.Key.Contains(window) || tile.Key.Contains(candidate.Target))
+                .All(tile => tile.Value.Width >= Bounds.Width * RoomyShare && tile.Value.Height >= Bounds.Height * RoomyShare);
+            if (roomy && trial.Fits())
+                return candidate;
+        }
+        return null;
     }
 
     /// <summary>Tries each placement on a copy and returns the first that fits; the first one if none does.</summary>

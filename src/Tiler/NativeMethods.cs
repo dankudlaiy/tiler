@@ -287,8 +287,46 @@ internal static class NativeMethods
     public static extern bool IsHungAppWindow(nint hwnd);
 
     /// <summary>Blocks until the next desktop composition, i.e. one display frame.</summary>
+    public const int SW_MAXIMIZE = 3;
+
+    /// <summary>Doesn't wait for the window, which may be busy.</summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindowAsync(nint hwnd, int command);
+
     [DllImport("dwmapi.dll")]
     public static extern int DwmFlush();
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MARGINS
+    {
+        public int Left, Right, Top, Bottom;
+    }
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref MARGINS margins);
+
+    public const uint LWA_ALPHA = 0x02;
+    public const int WM_STYLECHANGING = 0x007C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct STYLESTRUCT
+    {
+        public uint styleOld, styleNew;
+    }
+
+    public delegate nint SubclassProc(nint hwnd, uint message, nint wParam, nint lParam, nuint id, nuint data);
+
+    [DllImport("comctl32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowSubclass(nint hwnd, SubclassProc proc, nuint id, nuint data);
+
+    [DllImport("comctl32.dll")]
+    public static extern nint DefSubclassProc(nint hwnd, uint message, nint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetLayeredWindowAttributes(nint hwnd, uint colorKey, byte alpha, uint flags);
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out RECT value, int size);

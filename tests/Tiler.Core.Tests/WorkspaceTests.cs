@@ -70,6 +70,59 @@ public class WorkspaceTests
     }
 
     [Fact]
+    public void A_window_that_comes_by_itself_leaves_a_cramped_tile_for_the_largest_one()
+    {
+        var ws = Empty();
+        ws.Add(A);
+        ws.Add(B, new IntPoint(1000, 300));
+        ws.Resize(B, IntRect.FromSize(848, 0, 160, 608)); // B is a strip now
+        var strip = ws.Arrange()[B];
+        ws.Add(C, new IntPoint(1000, 300));
+
+        var tiles = ws.Arrange();
+        Assert.Equal(strip, tiles[B]);
+        Assert.True(tiles[C].Width > 300);
+    }
+
+    [Fact]
+    public void A_window_that_comes_by_itself_splits_a_narrow_tile_the_other_way()
+    {
+        var ws = Empty();
+        ws.Add(A);
+        ws.Add(B, new IntPoint(1000, 300));
+        ws.Resize(B, IntRect.FromSize(758, 0, 250, 608));
+        ws.Add(C, new IntPoint(1000, 300)); // the right side of B: halves of it would be 121 px wide
+
+        var tiles = ws.Arrange();
+        Assert.Equal(IntRect.FromSize(758, 0, 250, 300), tiles[B]);
+        Assert.Equal(IntRect.FromSize(758, 308, 250, 300), tiles[C]);
+    }
+
+    [Fact]
+    public void A_window_dropped_on_a_cramped_tile_still_goes_there()
+    {
+        var ws = Empty();
+        ws.Add(A);
+        ws.Add(B, new IntPoint(1000, 300));
+        ws.Resize(B, IntRect.FromSize(758, 0, 250, 608));
+        ws.Add(C, new IntPoint(1000, 300), keepTarget: true);
+
+        Assert.Equal(IntRect.FromSize(887, 0, 121, 608), ws.Arrange()[C]);
+    }
+
+    [Fact]
+    public void When_every_tile_is_cramped_the_largest_one_is_split()
+    {
+        var ws = Empty();
+        for (nint window = 1; window <= 60; window++)
+            ws.Add(window, new IntPoint(1000, 600));
+
+        var tiles = ws.Arrange();
+        Assert.Equal(60, tiles.Count);
+        Assert.All(tiles.Values, tile => Assert.False(tile.IsEmpty));
+    }
+
+    [Fact]
     public void Point_in_a_gap_uses_the_nearest_tile()
     {
         var ws = Empty();

@@ -23,6 +23,13 @@ namespace Tiler;
 internal sealed class OverlayWindow : Window
 {
     static readonly Color FallbackAccent = Color.FromRgb(0x3B, 0x82, 0xF6);
+
+    /// <summary>
+    /// WPF's own transparent windows are copied from the video card and back on every frame, which for a window
+    /// as big as the screen takes most of a CPU core. Without a video card to draw with there's nothing to gain.
+    /// </summary>
+    static readonly bool ComposedByDwm = RenderCapability.Tier >> 16 > 0;
+
     static readonly Duration MorphDuration = TimeSpan.FromMilliseconds(180);
     static readonly Duration FadeDuration = TimeSpan.FromMilliseconds(120);
     static readonly IEasingFunction Ease = Freeze(new CubicEase { EasingMode = EasingMode.EaseOut });
@@ -32,6 +39,7 @@ internal sealed class OverlayWindow : Window
     readonly Dictionary<nint, Border> ghosts = [];
     readonly Color accent = ReadAccentColor();
     readonly nint hwnd;
+    readonly SubclassProc keepLayered = KeepLayered; // kept in a field so the GC doesn't collect the native callback
 
     IntRect? area;       // screen rect covered, null while hidden
     bool showing;
@@ -42,7 +50,7 @@ internal sealed class OverlayWindow : Window
         Title = "Tiler overlay";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
+        AllowsTransparency = !ComposedByDwm;
         Background = Brushes.Transparent;
         Topmost = true;
         ShowInTaskbar = false;
@@ -57,9 +65,21 @@ internal sealed class OverlayWindow : Window
         DpiChanged += (_, _) => ApplyScale();
 
         hwnd = new WindowInteropHelper(this).EnsureHandle();
+        var source = HwndSource.FromHwnd(hwnd);
+        source.AddHook(WndProc);
+        if (ComposedByDwm)
+            SetWindowSubclass(hwnd, keepLayered, 0, 0);
         SetWindowLong(hwnd, GWL_EXSTYLE,
             GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-        HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+        if (ComposedByDwm)
+        {
+            // With the frame extended over the whole window, DWM blends it with what's behind by its alpha.
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+            var everywhere = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            DwmExtendFrameIntoClientArea(hwnd, ref everywhere);
+            // A layered window stays invisible until it's given an opacity.
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
     }
 
     /// <param name="workArea">Monitor area to cover.</param>
@@ -221,6 +241,23 @@ internal sealed class OverlayWindow : Window
         return 0;
     }
 
+    /// <summary>
+    /// WPF takes WS_EX_LAYERED off windows it doesn't make transparent itself, every time they move, and without it
+    /// the overlay would catch the mouse. Windows asks before changing a style, after WPF's own hooks have had
+    /// their say, so the style is put back here.
+    /// </summary>
+    static nint KeepLayered(nint hwnd, uint message, nint wParam, nint lParam, nuint id, nuint data)
+    {
+        nint result = DefSubclassProc(hwnd, message, wParam, lParam);
+        if (message == WM_STYLECHANGING && (int)wParam == GWL_EXSTYLE)
+        {
+            var styles = Marshal.PtrToStructure<STYLESTRUCT>(lParam);
+            styles.styleNew |= (uint)WS_EX_LAYERED;
+            Marshal.StructureToPtr(styles, lParam, false);
+        }
+        return result;
+    }
+
     static bool SameLayout(Dictionary<nint, IntRect> a, Dictionary<nint, IntRect> b) =>
         a.Count == b.Count && a.All(kv => b.TryGetValue(kv.Key, out var r) && r == kv.Value);
 
@@ -237,11 +274,22 @@ internal sealed class OverlayWindow : Window
         return freezable;
     }
 
-    /// <summary>The Windows accent color; the registry stores it as 0xAABBGGRR.</summary>
+    /// <summary>
+    /// The Windows accent color, made lighter when it's too dark to stand out over the dimmed screen;
+    /// one that's black or nearly so has no hue to keep and is replaced. The registry stores it as 0xAABBGGRR.
+    /// </summary>
     public static Color ReadAccentColor()
     {
-        if (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null) is int abgr)
-            return Color.FromRgb((byte)abgr, (byte)(abgr >> 8), (byte)(abgr >> 16));
-        return FallbackAccent;
+        const int tooDark = 0x30, brightEnough = 0x90;
+        if (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null) is not int abgr)
+            return FallbackAccent;
+        byte r = (byte)abgr, g = (byte)(abgr >> 8), b = (byte)(abgr >> 16);
+        int brightest = Math.Max(r, Math.Max(g, b));
+        if (brightest < tooDark)
+            return FallbackAccent;
+        if (brightest >= brightEnough)
+            return Color.FromRgb(r, g, b);
+        byte Lighten(byte channel) => (byte)(channel * brightEnough / brightest);
+        return Color.FromRgb(Lighten(r), Lighten(g), Lighten(b));
     }
 }

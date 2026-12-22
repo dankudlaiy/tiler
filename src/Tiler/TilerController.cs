@@ -692,9 +692,32 @@ internal sealed class TilerController : IDisposable
         }
 
         var monitor = MonitorAt(cursor);
+        d.Maximizing = !d.Stacking && MaximizesAt(d.Window, cursor, monitor);
+        if (d.Maximizing)
+        {
+            overlay.ShowPreview(monitor.WorkArea, new() { [d.Window] = monitor.WorkArea }, d.Window);
+            return;
+        }
         var preview = monitor.Layout.Clone();
         Drop(preview, d.Window, cursor, d.Stacking);
         overlay.ShowPreview(monitor.WorkArea, preview.Arrange(frontOnly: true), d.Window);
+    }
+
+    /// <summary>
+    /// Dropped with the mouse at the very top of the screen, a window is maximized. That's a part of Snap;
+    /// while Tiler keeps Snap off it does this itself, and otherwise Windows does.
+    /// </summary>
+    bool MaximizesAt(nint hwnd, IntPoint cursor, Monitor monitor) =>
+        settings.DisableSnap && cursor.Y <= monitor.WorkArea.Top && (GetWindowLong(hwnd, GWL_STYLE) & WS_MAXIMIZEBOX) != 0;
+
+    void Maximize(nint hwnd, Monitor monitor)
+    {
+        // A window is maximized on the monitor most of it is on, which may not be the one the mouse is on.
+        if (WindowOps.MonitorAt(WindowOps.Center(monitor.WorkArea)) != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
+            WindowOps.MoveVisual(hwnd, monitor.WorkArea);
+        // It leaves the layout when it's seen maximized, like any other window.
+        ShowWindowAsync(hwnd, SW_MAXIMIZE);
+        Log.Info($"Maximized {WindowOps.Describe(hwnd)}, dropped at the top of the screen");
     }
 
     void EndDrag(nint hwnd)
@@ -738,6 +761,12 @@ internal sealed class TilerController : IDisposable
                 Log.Info($"Floating {WindowOps.Describe(hwnd)}");
             }
             Untile(hwnd);
+            return;
+        }
+
+        if (d.Maximizing)
+        {
+            Maximize(hwnd, MonitorAt(d.LastCursor));
             return;
         }
 
@@ -1048,6 +1077,7 @@ internal sealed class TilerController : IDisposable
         public bool Cancelled { get; set; }
         public bool Floating { get; set; }
         public bool Stacking { get; set; }
+        public bool Maximizing { get; set; }
         public bool Independent { get; set; }
     }
 }
