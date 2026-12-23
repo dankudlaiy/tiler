@@ -47,7 +47,7 @@ internal sealed class TilerController : IDisposable
     // A layout per monitor and virtual desktop; the ones of the desktops not shown wait until they are.
     readonly Dictionary<(nint Handle, Guid Desktop), Monitor> monitors = [];
     readonly HashSet<nint> floating = [];
-    readonly Dictionary<nint, IntSize> minSizes = [];
+    readonly Dictionary<nint, SizeLimits> sizeLimits = [];
     // Shared by all monitors, so a window keeps its size when it moves to another one or comes back from minimized.
     readonly Dictionary<nint, FreeSize> freeSizes = [];
     // Sizes of windows for when they have a monitor to themselves; with others there they fill their tiles.
@@ -144,11 +144,11 @@ internal sealed class TilerController : IDisposable
         memory = remembered;
         monitors.Clear();
         dirty.Clear();
-        minSizes.Clear();
+        sizeLimits.Clear();
         var windows = new List<nint>();
         EnumWindows((hwnd, _) =>
         {
-            if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true))
+            if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true) && !WindowOps.IsFixedSize(hwnd))
             {
                 windows.Add(hwnd);
                 if (VirtualDesktops.IsOnCurrent(hwnd))
@@ -253,7 +253,7 @@ internal sealed class TilerController : IDisposable
             {
                 if (ignored)
                     Untile(hwnd);
-                else if (Owner(hwnd) == null && !floating.Contains(hwnd) && WindowOps.IsTileable(hwnd))
+                else if (Owner(hwnd) == null && !floating.Contains(hwnd) && WindowOps.IsTileable(hwnd) && !WindowOps.IsFixedSize(hwnd))
                     Tile(hwnd, null);
             }
             return true;
@@ -551,7 +551,7 @@ internal sealed class TilerController : IDisposable
         else
         {
             floating.Remove(active);
-            if (WindowOps.IsTileable(active))
+            if (WindowOps.IsTileable(active) && !WindowOps.IsFixedSize(active))
                 Tile(active, null);
         }
     }
@@ -620,7 +620,7 @@ internal sealed class TilerController : IDisposable
                     break;
                 case EVENT_OBJECT_DESTROY:
                     floating.Remove(hwnd);
-                    minSizes.Remove(hwnd);
+                    sizeLimits.Remove(hwnd);
                     freeSizes.Remove(hwnd);
                     aloneSizes.Remove(hwnd);
                     arranged.Remove(hwnd);
@@ -744,7 +744,7 @@ internal sealed class TilerController : IDisposable
             else if (settings.DisableSnap)
                 UndoSnap(hwnd, owner);
         }
-        else if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true))
+        else if (!floating.Contains(hwnd) && WindowOps.IsTileable(hwnd, otherDesktops: true) && !WindowOps.IsFixedSize(hwnd))
         {
             Log.Info($"Tiling {WindowOps.Describe(hwnd)}");
             Tile(hwnd, null);
@@ -768,7 +768,7 @@ internal sealed class TilerController : IDisposable
     void BeginDrag(nint hwnd)
     {
         // Maximized windows count: dragging one restores it, and it joins the layout where it's dropped.
-        if (!WindowOps.IsTileable(hwnd, allowMaximized: true))
+        if (!WindowOps.IsTileable(hwnd, allowMaximized: true) || Owner(hwnd) == null && WindowOps.IsFixedSize(hwnd))
             return;
 
         animator.Cancel(hwnd);
@@ -1111,7 +1111,8 @@ internal sealed class TilerController : IDisposable
             var workArea = WindowOps.WorkArea(handle);
             monitor = new Monitor(workArea, key.Item2, new Workspace(LayoutBounds(workArea), settings.Gap)
             {
-                MinSize = MinSizeOf,
+                MinSize = hwnd => LimitsOf(hwnd).Min,
+                MaxSize = hwnd => LimitsOf(hwnd).Max,
                 FreeSizes = settings.FreeSize ? freeSizes : null,
                 AloneSizes = aloneSizes,
                 MakeRoom = !settings.FreeSize,
@@ -1122,31 +1123,52 @@ internal sealed class TilerController : IDisposable
         return monitor;
     }
 
-    IntSize MinSizeOf(nint hwnd)
+    SizeLimits LimitsOf(nint hwnd)
     {
-        if (!minSizes.TryGetValue(hwnd, out var size))
+        if (!sizeLimits.TryGetValue(hwnd, out var limits))
         {
-            // A window that doesn't answer gets no minimum rather than being asked again on every layout pass.
-            size = WindowOps.MinVisualSize(hwnd) ?? default;
-            minSizes[hwnd] = size;
+            // A window that doesn't answer gets no limits rather than being asked again on every layout pass.
+            limits = WindowOps.SizeLimitsOf(hwnd) ?? SizeLimits.None;
+            sizeLimits[hwnd] = limits;
         }
-        return size;
+        return limits;
     }
 
     /// <summary>
-    /// Some apps enforce a minimum size without reporting it. When a window ends up bigger than its
-    /// tile, remember that size as its minimum and lay out again.
+    /// Some apps enforce a minimum or maximum size without reporting it. When a window ends up bigger than its
+    /// tile, remember that size as its minimum and lay out again; when it stays smaller, as its maximum.
+    /// One that didn't grow either way has a size of its own and leaves the layout.
     /// </summary>
     void OnSizeRefused(nint hwnd, IntSize tile, IntSize actual)
     {
-        var known = MinSizeOf(hwnd);
-        var learned = new IntSize(
-            actual.Width > tile.Width ? Math.Max(known.Width, actual.Width) : known.Width,
-            actual.Height > tile.Height ? Math.Max(known.Height, actual.Height) : known.Height);
-        if (learned == known || Owner(hwnd) is not { } owner)
+        if (Owner(hwnd) is not { } owner)
             return;
-        minSizes[hwnd] = learned;
-        Log.Info($"Learned minimum {learned.Width}x{learned.Height} of {WindowOps.Describe(hwnd)}");
+        bool narrow = actual.Width < tile.Width - Animator.ShortOfTile, low = actual.Height < tile.Height - Animator.ShortOfTile;
+        // It may have settled on its size only after it was shown.
+        if (WindowOps.IsFixedSize(hwnd) || narrow && low)
+        {
+            floating.Add(hwnd);
+            Untile(hwnd);
+            var middle = WindowOps.Center(owner.WorkArea);
+            WindowOps.MoveVisual(hwnd, IntRect.FromSize(middle.X - actual.Width / 2, middle.Y - actual.Height / 2, actual.Width, actual.Height));
+            Log.Info($"Floating {WindowOps.Describe(hwnd)}, it can't be resized");
+            return;
+        }
+        var known = LimitsOf(hwnd);
+        var (min, max) = (known.Min, known.Max);
+        if (actual.Width > tile.Width)
+            min = min with { Width = Math.Max(min.Width, actual.Width) };
+        else if (narrow)
+            max = max with { Width = Math.Max(min.Width, actual.Width) };
+        if (actual.Height > tile.Height)
+            min = min with { Height = Math.Max(min.Height, actual.Height) };
+        else if (low)
+            max = max with { Height = Math.Max(min.Height, actual.Height) };
+        var learned = new SizeLimits(min, new IntSize(Math.Max(min.Width, max.Width), Math.Max(min.Height, max.Height)));
+        if (learned == known)
+            return;
+        sizeLimits[hwnd] = learned;
+        Log.Info($"Learned that {WindowOps.Describe(hwnd)} takes from {learned.Min.Width}x{learned.Min.Height} to {learned.Max.Width}x{learned.Max.Height}");
 
         // It was placed before its real minimum was known; place it again now that it is.
         if (!owner.Layout.Fits() && owner.Layout.Arrange().TryGetValue(hwnd, out var rect))

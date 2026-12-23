@@ -25,6 +25,15 @@ internal sealed class Animator : IDisposable
     /// <summary>How long to wait for a slow app to take its size before showing it as it is.</summary>
     const long PatienceMs = 300;
 
+    /// <summary>
+    /// A window this long without the size it was asked to take won't take it, or not soon: its picture is no longer
+    /// stretched to where the window should be.
+    /// </summary>
+    const long StretchMs = 120;
+
+    /// <summary>Terminals grow by whole characters and stop a little short of their tiles; that's not a refusal.</summary>
+    public const int ShortOfTile = 48;
+
     /// <summary>The mouse is held still, or whoever moved the windows is gone: finish up.</summary>
     const long FollowPatienceMs = 1000;
 
@@ -49,8 +58,8 @@ internal sealed class Animator : IDisposable
     public int DurationMs { get; set; }
 
     /// <summary>
-    /// A window stayed bigger than its tile (window, tile size, actual size): it has a minimum size
-    /// it didn't report. Raised on the UI thread.
+    /// A window stayed bigger than its tile, or much smaller (window, tile size, actual size): it has a minimum
+    /// or maximum size it didn't report. Raised on the UI thread.
     /// </summary>
     public event Action<nint, IntSize, IntSize>? SizeRefused;
 
@@ -206,6 +215,7 @@ internal sealed class Animator : IDisposable
         lock (sync)
             (target, shown, follow, arrived) = (glide.Target, glide.Shown, glide.Follow, glide.Arrived);
 
+        glide.Lagging = glide.Asked is { } last && last != actual && now - glide.AskedAt >= StretchMs;
         // One size at a time: a slow app would fall behind by all those it hasn't got to yet.
         if (glide.Asked is { } asked && asked != actual && now - glide.AskedAt < PatienceMs && !(arrived && asked != target))
             return;
@@ -272,7 +282,9 @@ internal sealed class Animator : IDisposable
                 lock (sync)
                     settling.Add(new Settling(hwnd, to, now + SettleMs, true));
             }
-            else if (actual.Width > to.Width || actual.Height > to.Height)
+            // One that's only slow to answer may still take the size.
+            else if (actual.Width > to.Width || actual.Height > to.Height
+                || (actual.Width < to.Width - ShortOfTile || actual.Height < to.Height - ShortOfTile) && WindowOps.Responds(hwnd))
             {
                 ui.BeginInvoke(() => SizeRefused?.Invoke(hwnd, new IntSize(to.Width, to.Height), new IntSize(actual.Width, actual.Height)));
             }
@@ -298,6 +310,9 @@ internal sealed class Animator : IDisposable
         /// <summary>What was last asked of the real window, and when.</summary>
         public IntRect? Asked { get; set; }
         public long AskedAt { get; set; }
+
+        /// <summary>The real window doesn't take the size it was asked to.</summary>
+        public bool Lagging { get; set; }
 
         public IntRect Shown => new((int)Math.Round(edges[0]), (int)Math.Round(edges[1]), (int)Math.Round(edges[2]), (int)Math.Round(edges[3]));
 

@@ -43,6 +43,9 @@ public sealed class Workspace(IntRect bounds, int gap)
     /// <summary>Smallest size each window accepts; tiles don't shrink below it while there is room.</summary>
     public Func<nint, IntSize>? MinSize { get; set; }
 
+    /// <summary>Largest size each window accepts; in a tile that's larger still, the window sits in the centre.</summary>
+    public Func<nint, IntSize>? MaxSize { get; set; }
+
     /// <summary>
     /// Sizes of windows that can be smaller than their tiles, centred in them; the rest of the tile stays empty.
     /// A window without an entry fills its tile.
@@ -81,6 +84,7 @@ public sealed class Workspace(IntRect bounds, int gap)
     {
         root = root?.Clone(),
         MinSize = MinSize,
+        MaxSize = MaxSize,
         FreeSizes = FreeSizes,
         AloneSizes = AloneSizes,
         MakeRoom = MakeRoom,
@@ -604,7 +608,7 @@ public sealed class Workspace(IntRect bounds, int gap)
             }
             var content = tile with { Top = Math.Min(tile.Bottom, tile.Top + TabBarHeight) };
             foreach (var window in frontOnly ? [leaf.Active] : leaf.Windows)
-                result[window] = content;
+                result[window] = Limit(window, content);
         }
         return result;
     }
@@ -614,10 +618,15 @@ public sealed class Workspace(IntRect bounds, int gap)
     {
         // Any other window in sight takes a part of the bounds.
         var sizes = FreeSizes ?? (tile == Bounds ? AloneSizes : null);
-        if (sizes == null || !sizes.TryGetValue(window, out var size))
-            return tile;
-        return size.Place(tile, MinSize?.Invoke(window) ?? default);
+        if (sizes != null && sizes.TryGetValue(window, out var size))
+            tile = size.Place(tile, MinSize?.Invoke(window) ?? default);
+        return Limit(window, tile);
     }
+
+    /// <summary>As much of the tile as the window is able to fill, in the centre of it.</summary>
+    IntRect Limit(nint window, IntRect tile) => MaxSize?.Invoke(window) is { } max
+        ? new FreeSize(Math.Min(tile.Width, max.Width), Math.Min(tile.Height, max.Height)).Place(tile, default)
+        : tile;
 
     bool SetRatio(SplitNode split, int firstSize, int totalSize)
     {

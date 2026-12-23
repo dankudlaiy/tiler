@@ -234,9 +234,9 @@ internal static class WindowOps
     public static IntPoint Center(IntRect r) => new(r.Left + r.Width / 2, r.Top + r.Height / 2);
 
     /// <summary>
-    /// The smallest visible size the window accepts, from WM_GETMINMAXINFO. Null when the window doesn't answer in time.
+    /// The visible sizes the window accepts, from WM_GETMINMAXINFO. Null when the window doesn't answer in time.
     /// </summary>
-    public static IntSize? MinVisualSize(nint hwnd)
+    public static SizeLimits? SizeLimitsOf(nint hwnd)
     {
         // Pre-filled with the system defaults, as Windows does itself: apps usually adjust only the fields they care about.
         var info = new MINMAXINFO
@@ -257,10 +257,21 @@ internal static class WindowOps
             scale = monitorDpi / (double)windowDpi;
 
         // The track size is the whole window rect; the tile is the visible frame.
-        int width = (int)Math.Ceiling(info.ptMinTrackSize.X * scale) - frame.Left - frame.Right;
-        int height = (int)Math.Ceiling(info.ptMinTrackSize.Y * scale) - frame.Top - frame.Bottom;
-        return new IntSize(Math.Max(0, width), Math.Max(0, height));
+        int Visible(int outer, int borders) => outer >= Unlimited ? int.MaxValue : Math.Max(0, (int)Math.Ceiling(outer * scale) - borders);
+        int across = frame.Left + frame.Right, down = frame.Top + frame.Bottom;
+        var min = new IntSize(Visible(info.ptMinTrackSize.X, across), Visible(info.ptMinTrackSize.Y, down));
+        var max = new IntSize(Visible(info.ptMaxTrackSize.X, across), Visible(info.ptMaxTrackSize.Y, down));
+        return new SizeLimits(min, new IntSize(Math.Max(min.Width, max.Width), Math.Max(min.Height, max.Height)));
     }
+
+    /// <summary>Apps without a largest size say so with some huge number; screens don't get that large.</summary>
+    const int Unlimited = 30000;
+
+    /// <summary>
+    /// The window has the frame of a resizable one but takes only one size, like Explorer's progress of copying or deleting.
+    /// Such windows are small and don't stay long: they're dialogs in all but name.
+    /// </summary>
+    public static bool IsFixedSize(nint hwnd) => SizeLimitsOf(hwnd) is { } limits && limits.Min == limits.Max;
 
     /// <summary>How far the window rect extends past the visible frame on each side (the invisible resize borders).</summary>
     public static Frame? FrameOf(nint hwnd)
@@ -281,11 +292,20 @@ internal static class WindowOps
         SetWindowPos(hwnd, 0, visual.Left - f.Left, visual.Top - f.Top, visual.Width + f.Left + f.Right, visual.Height + f.Top + f.Bottom, flags);
     }
 
+    /// <summary>The window has got to everything asked of it so far.</summary>
+    public static bool Responds(nint hwnd) => SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_BLOCK | SMTO_ABORTIFHUNG, 200, out _) != 0;
+
     public static bool IsKeyDown(int virtualKey) => (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 
     public static IntPoint CursorPos() => GetCursorPos(out POINT p) ? new IntPoint(p.X, p.Y) : default;
 
     static IntRect ToRect(RECT r) => new(r.Left, r.Top, r.Right, r.Bottom);
+}
+
+/// <summary>The least and the most a window can be resized to; int.MaxValue for no limit.</summary>
+internal readonly record struct SizeLimits(IntSize Min, IntSize Max)
+{
+    public static readonly SizeLimits None = new(default, new IntSize(int.MaxValue, int.MaxValue));
 }
 
 internal readonly record struct Frame(int Left, int Top, int Right, int Bottom);

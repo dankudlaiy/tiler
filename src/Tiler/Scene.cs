@@ -85,6 +85,8 @@ internal sealed class Scene : IDisposable
             };
             if (glide != null)
             {
+                if (glide.Lagging)
+                    place = IntRect.FromSize(place.Left, place.Top, Math.Min(place.Width, actual.Width), Math.Min(place.Height, actual.Height));
                 // The top left part that fits; a window that hasn't grown to its size yet is stretched for the moment.
                 var frame = glide.Frame;
                 properties.dwFlags |= DWM_TNP_RECTSOURCE;

@@ -58,6 +58,7 @@ internal static class NativeMethods
     public const uint SWP_NOOWNERZORDER = 0x0200;
     public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
+    public const int WM_NULL = 0x0000;
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int WM_WINDOWPOSCHANGING = 0x0046;
     public const int WM_GETMINMAXINFO = 0x0024;

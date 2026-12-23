@@ -281,4 +281,17 @@ public class MakeRoomTests
 
         Assert.Equal(new IntRect(250, 0, 1750, 1000), ws.Arrange()[A]);
     }
+
+    [Fact]
+    public void A_window_that_cannot_fill_its_tile_sits_in_the_centre_of_it()
+    {
+        var ws = Empty();
+        ws.MaxSize = w => w == A ? new IntSize(400, int.MaxValue) : new IntSize(int.MaxValue, int.MaxValue);
+        ws.Add(A);
+        ws.Add(B, new IntPoint(1599, 450));
+
+        var tiles = ws.Arrange();
+        Assert.Equal(new IntRect(197, 0, 597, 900), tiles[A]);
+        Assert.Equal(new IntRect(805, 0, 1600, 900), tiles[B]);
+    }
 }

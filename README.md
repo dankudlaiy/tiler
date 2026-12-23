@@ -18,6 +18,7 @@ Automatic window tiling for Windows 10/11 in the spirit of [komorebi](https://gi
 - **Pairs of the same size** (with smaller-than-tile windows). A window joining next to another takes its size, and the two become a pair: resize one and the other follows, the border between them staying in the middle. Hold **Alt** while resizing to change just one and end the pair; Win+Alt+= pairs them again. Windows of very different sizes (one less than half the other by area) keep their own.
 - **Tabs.** Drop a window onto another tile while holding **Shift** and both share that tile, with a tab bar over it. Click a tab, use Alt+Tab or Win+Alt+] / Win+Alt+[ to switch. Drag a window anywhere else — even to an edge of its own tile — to take it out of the stack.
 - **Minimum sizes.** Tiles never get smaller than a window is willing to shrink (`WM_GETMINMAXINFO`). If there is no room beside a neighbour, the window goes above or below it, and a new window goes to another tile that has space. Windows that silently refuse to shrink are detected after the first attempt and re-placed.
+- **Maximum sizes.** A window that can't fill its tile sits in the middle of it instead of being stretched. One that can't be resized at all stays out of the layout, at its own size.
 - **Floating windows.** Drop a window while holding **Ctrl** and it leaves the layout. A normal drag puts it back.
 - **Exclusions.** The tray's *Не раскладывать* (don't tile) submenu lists the programs with windows open; a checked program is left out of the layout for good. Programs are matched by exe name.
 - **Hotkeys** (rebind them from the tray, *Горячие клавиши…*): Win+Alt+arrows move the focus to the neighbouring window, across monitors too; Win+Alt+Shift+arrows swap with it; Win+Alt+F floats a window or puts it back; Win+Alt+= equalizes the tiles; Win+Alt+P pauses.
@@ -25,7 +26,7 @@ Automatic window tiling for Windows 10/11 in the spirit of [komorebi](https://gi
 - **Esc** while dragging cancels.
 - Everything is animated; windows glide to their tiles at the full refresh rate of the screen, however slow the apps are.
 
-Not tiled: dialogs, always-on-top windows (picture-in-picture etc.), non-resizable windows.
+Not tiled: dialogs, always-on-top windows (picture-in-picture etc.), non-resizable windows, including those that only look resizable, like Explorer's progress of copying and deleting.
 
 Tray menu: pause, re-tile, gap size, smaller-than-tile windows, animation speed, exclusions, hotkeys, floating and tab modifier keys, Snap, start at logon, updates, open log folder.
 The interface is in Russian. Settings and the log live in `%AppData%\Tiler`.
